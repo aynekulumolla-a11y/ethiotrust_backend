@@ -1,0 +1,41 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15
+    container_name: ethiotrust_db_container
+    volumes:
+      - postgres_data:/var/lib/postgresql/data/
+    environment:
+      - POSTGRES_DB=ethiotrust_db
+      - POSTGRES_USER=ethiotrust_admin
+      - POSTGRES_PASSWORD=ethiotrust_pass
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ethiotrust_admin -d ethiotrust_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build: .
+    container_name: ethiotrust_web_container
+   
+    working_dir: /app
+    command: python manage.py runserver 0.0.0.0:8000
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgres://ethiotrust_admin:ethiotrust_pass@db:5432/ethiotrust_db
+      - DEBUG=1
+      - SECRET_KEY=django-insecure-development-key-change-this-in-production
+      - PYTHONPATH=/app
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
