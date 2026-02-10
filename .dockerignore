@@ -1,0 +1,27 @@
+# Git
+.git
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv
+env/
+venv/
+ENV/
+
+# Docker
+docker-compose.yml
+Dockerfile
+.dockerignore
+
+# Database
+*.sqlite3
+postgres_data/
+
+# Local settings
+.vscode/
+.idea/
+*.log

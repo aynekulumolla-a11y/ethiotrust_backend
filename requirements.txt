@@ -1,0 +1,33 @@
+# Django Core
+Django==5.0.2
+
+# Database Driver
+psycopg2-binary==2.9.9
+
+# API Framework
+djangorestframework==3.14.0
+django-cors-headers==4.3.1
+
+# Authentication & JWT (For Secure Login)
+djangorestframework-simplejwt==5.3.1
+dj-rest-auth==5.0.2
+django-allauth==0.61.1
+
+# Background Tasks (For PoD Compliance & Locking)
+celery==5.3.6
+redis==5.0.1
+django-redis==5.4.0
+
+# API Documentation (Swagger)
+drf-spectacular==0.27.1
+
+# Image Handling (For Campaign Documents)
+Pillow==10.2.0
+
+# Security & Utilities
+python-decouple==3.8
+requests==2.31.0
+django-ratelimit==4.1.0
+
+# Environment Variables
+python-dotenv==1.0.1
