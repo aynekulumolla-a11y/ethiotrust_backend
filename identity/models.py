@@ -178,3 +178,66 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
 
     def __str__(self):
         return f"{self.full_name} ({self.phone_number or self.email})"
+class NGOStaff(TimeStampedModel, ActivatableModel, UUIDModel):
+    """
+    NGO_STAFF Table - Section 3.4.2.3 (The Institutional Link)
+    Links a USER identity to an NGO entity with granular permissions.
+    Implements Multi-Tenant Isolation and Institutional Accountability.
+    """
+
+    # --- Primary Key ---
+    staff_id = models.BigAutoField(primary_key=True)
+
+    # --- Relationships ---
+    ngo = models.ForeignKey(
+        'NGO', 
+        on_delete=models.CASCADE, 
+        related_name='staff_members',
+        help_text="Links the staff member to their specific NGO tenant."
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, 
+        on_delete=models.CASCADE, 
+        related_name='staff_profiles',
+        help_text="Links to the user's unified identity profile."
+    )
+
+    # --- Roles & Permissions ---
+    ROLE_CHOICES = [
+        ('Reviewer', 'Reviewer (Campaign Vetting)'),
+        ('Accountant', 'Accountant (PoD & Finance)'),
+    ]
+    staff_role = models.CharField(
+        max_length=20, 
+        choices=ROLE_CHOICES, 
+        default='Reviewer',
+        help_text="Defines primary responsibilities within the NGO."
+    )
+
+    can_approve = models.BooleanField(
+        default=True, 
+        help_text="Grant/Revoke authority to set campaigns to 'Live' status."
+    )
+
+    # --- Governance & Audit ---
+    onboarded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, 
+        on_delete=models.SET_NULL, 
+        null=True, 
+        blank=True, 
+        related_name='staff_onboarded',
+        help_text="The NGO Head Admin who created this staff account."
+    )
+
+    # Note: 'is_active' is inherited from ActivatableModel to manage status.
+    # Note: 'created_at' (joined_at) is inherited from TimeStampedModel.
+
+    class Meta:
+        db_table = 'NGO_STAFF'
+        verbose_name = "NGO Staff Member"
+        verbose_name_plural = "NGO Staff Members"
+        #
+        unique_together = ('ngo', 'user')
+
+    def __str__(self):
+        return f"{self.user.full_name} - {self.ngo.ngo_name} ({self.staff_role})"
