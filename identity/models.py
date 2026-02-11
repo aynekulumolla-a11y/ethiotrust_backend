@@ -241,3 +241,37 @@ class NGOStaff(TimeStampedModel, ActivatableModel, UUIDModel):
 
     def __str__(self):
         return f"{self.user.full_name} - {self.ngo.ngo_name} ({self.staff_role})"
+class Permission(TimeStampedModel, ActivatableModel, UUIDModel):
+    """
+    PERMISSION Table - Section 3.4.2.4 (Granular Access Control)
+    Defines specific action-based permissions for the platform.
+    Used for Permission-Based Access Control (PBAC).
+    """
+
+    # --- Primary Key ---
+    permission_id = models.BigAutoField(primary_key=True)
+
+    # --- Permission Identity ---
+    permission_name = models.CharField(
+        max_length=100, 
+        unique=True, 
+        help_text="Unique code name (e.g., CAN_APPROVE_CAMPAIGN, CAN_UPLOAD_POD)."
+    )
+    
+    description = models.TextField(
+        help_text="Human-readable explanation of what the permission allows."
+    )
+
+    # --- Classification ---
+    module_tag = models.CharField(
+        max_length=50, 
+        help_text="Categorizes the permission (e.g., 'CMM' for Campaign, 'PFM' for Payment)."
+    )
+
+    class Meta:
+        db_table = 'PERMISSION'
+        verbose_name = "Permission"
+        verbose_name_plural = "Permissions"
+
+    def __str__(self):
+        return f"{self.permission_name} [{self.module_tag}]"
