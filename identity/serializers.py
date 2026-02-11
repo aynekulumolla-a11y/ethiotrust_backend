@@ -1,6 +1,10 @@
 from rest_framework import serializers
 from django.utils import timezone
 from .models import NGO
+from django.contrib.auth import get_user_model
+from django.db import transaction
+
+User = get_user_model()
 
 class NGOSerializer(serializers.ModelSerializer):
     """
@@ -76,3 +80,87 @@ class NGOSerializer(serializers.ModelSerializer):
         """
         validated_data['activated_at'] = timezone.now()
         return super().create(validated_data)
+
+class UserSerializer(serializers.ModelSerializer):
+    """
+    Unified User Serializer - Section 3.4.2.1
+    Handles multiple registration flows (Local & Social) and implements 
+    Progressive KYC (Trust Level 1 to Level 2).
+    """
+
+    # --- Write-Only Fields (Security) ---
+    password = serializers.CharField(
+        write_only=True, 
+        required=False, 
+        style={'input_type': 'password'}
+    )
+
+    # --- Read-Only Fields (Integrity) ---
+    # Users cannot manually upgrade their trust level or status
+    user_id = serializers.ReadOnlyField()
+    trust_level = serializers.ReadOnlyField()
+    fayda_status = serializers.ReadOnlyField()
+    uuid = serializers.ReadOnlyField()
+
+    class Meta:
+        model = User
+        fields = [
+            'user_id', 'uuid', 'full_name', 'phone_number', 'email',
+            'auth_provider', 'social_id', 'trust_level', 'fayda_status',
+            'is_staff', 'ngo', 'password','mfa_enabled'
+        ]
+
+    def validate(self, data):
+        """
+        Implements Cross-Field Validation for Registration Types (Section 3.4.2.1).
+        - Local Auth: Requires Phone, Email, and Password.
+        - Social Auth: Requires Social ID and Provider.
+        """
+        auth_provider = data.get('auth_provider', 'local')
+
+        if auth_provider == 'local':
+            # Rule: Local users must have a login identity (Phone) and a password
+            if not data.get('phone_number'):
+                raise serializers.ValidationError({"phone_number": "Phone number is required for local registration."})
+            if not data.get('password'):
+                raise serializers.ValidationError({"password": "Password is required for local registration."})
+        
+        elif auth_provider in ['google', 'facebook']:
+            # Rule: Social users must have a unique social identifier
+            if not data.get('social_id'):
+                raise serializers.ValidationError({"social_id": "Social ID is required for social authentication."})
+            # Passwords are not required for social users
+        
+        return data
+
+    @transaction.atomic
+    def create(self, validated_data):
+        """
+        Implementation Logic: Progressive KYC (FR-1.1).
+        All accounts are created at Trust Level 1 by default.
+        """
+        password = validated_data.pop('password', None)
+        
+        # User instance creation
+        user = User.objects.create(**validated_data)
+
+        # Secure password hashing for local users
+        if password:
+            user.set_password(password)
+            user.save()
+            
+        return user
+
+class FaydaVerificationSerializer(serializers.Serializer):
+    """
+    Serializer for UC-01: Upgrade to Trust Level 2.
+    Links the platform account to the National ID (Fayda) API.
+    """
+    fayda_id = serializers.CharField(required=True)
+    full_name = serializers.CharField(required=True)
+
+    def validate_fayda_id(self, value):
+        # Section 5.1.2-A: Basic format validation before API handshake
+        if not value.startswith('ET-'):
+            raise serializers.ValidationError("Fayda ID must follow the 'ET-XXXX' format.")
+        return value

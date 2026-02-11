@@ -29,9 +29,13 @@ class NGO(TimeStampedModel, ActivatableModel, UUIDModel):
     acso_certificate = models.CharField(
         max_length=100, 
         unique=True, 
-        help_text="Registration ID from the Authority for Civil Society Organizations."
+        help_text="Registration ID from the Authority for Civil Society Organizations.")
+    supported_sectors = models.ManyToManyField(
+        'campaigns.CampaignCategory', 
+        related_name='eligible_ngos',
+        blank=True,
+        help_text="The specific sectors this NGO is authorized to support (e.g., Medical, Social)."
     )
-
     # --- Financial & Compliance (Section 1.4) ---
     bank_account_chapa = models.CharField(
         max_length=50, 
