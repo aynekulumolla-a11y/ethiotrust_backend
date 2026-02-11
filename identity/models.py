@@ -275,3 +275,45 @@ class Permission(TimeStampedModel, ActivatableModel, UUIDModel):
 
     def __str__(self):
         return f"{self.permission_name} [{self.module_tag}]"
+class UserPermission(TimeStampedModel, ActivatableModel, UUIDModel):
+    """
+    USER_PERMISSIONS Table - Section 3.4.2.5 (The Permission Bridge)
+    Links users to specific granular permissions.
+    Supports decentralized administration and hierarchical auditing.
+    """
+
+    # --- Composite-like Primary Key / Foreign Keys ---
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, 
+        on_delete=models.CASCADE, 
+        related_name='user_specific_permissions',
+        help_text="Reference to the user receiving the permission."
+    )
+    permission = models.ForeignKey(
+        'Permission', 
+        on_delete=models.CASCADE, 
+        related_name='granted_to_users',
+        help_text="Reference to the specific permission being granted."
+    )
+
+    # --- Audit & Governance ---
+    granted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, 
+        on_delete=models.SET_NULL, 
+        null=True, 
+        blank=True, 
+        related_name='permissions_assigned_by_me',
+        help_text="The Admin (Super-Admin or NGO Head) who authorized the access."
+    )
+
+    # Note: 'granted_at' is inherited from 'created_at' in TimeStampedModel.
+
+    class Meta:
+        db_table = 'USER_PERMISSIONS'
+        verbose_name = "User Permission Assignment"
+        verbose_name_plural = "User Permission Assignments"
+        # አንድ ተጠቃሚ አንድን ፈቃድ ደጋግሞ ማግኘት የለበትም
+        unique_together = ('user', 'permission')
+
+    def __str__(self):
+        return f"{self.user.full_name} -> {self.permission.permission_name}"
