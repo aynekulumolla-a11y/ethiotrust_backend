@@ -1,8 +1,84 @@
 from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from django.db import models
+from django.conf import settings
 from core.models import TimeStampedModel, ActivatableModel, UUIDModel
 from .managers import MyManager
 
+
+class NGO(TimeStampedModel, ActivatableModel, UUIDModel):
+    """
+    NGO Table - Section 3.4.2.2 (The Institutional Entity)
+    Represents legal entities for Multi-Tenant Data Isolation and 
+    implements the 30-Day PoD Compliance Hard-Lock logic.
+    """
+    
+    # --- Primary Key ---
+    ngo_id = models.BigAutoField(primary_key=True)
+
+    # --- Institutional Identification ---
+    ngo_name = models.CharField(
+        max_length=255, 
+        unique=True, 
+        help_text="Official registered name of the NGO."
+    )
+    license_number = models.CharField(
+        max_length=100, 
+        unique=True, 
+        help_text="Verified trade/operating license number."
+    )
+    acso_certificate = models.CharField(
+        max_length=100, 
+        unique=True, 
+        help_text="Registration ID from the Authority for Civil Society Organizations."
+    )
+
+    # --- Financial & Compliance (Section 1.4) ---
+    bank_account_chapa = models.CharField(
+        max_length=50, 
+        help_text="Verified account details for Chapa 95/5 split execution."
+    )
+    
+    # The PoD Lock logic (FR-2.4)
+    is_locked = models.BooleanField(
+        default=False, 
+        help_text="Compliance Flag: If True, 'Approve' and 'Create' buttons are disabled."
+    )
+
+    # --- Location & Traceability ---
+    office_address = models.TextField(help_text="Verified physical location for ACSO compliance.")
+    
+    # --- Administration & Onboarding (Section 3.4.2.2) ---
+    # Representative head (Foreign Key to User)
+    admin_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="headed_ngo",
+        help_text="Links the NGO to its legal representative (Head Admin)."
+    )
+    
+    # Super-Admin who approved the registration
+    onboarded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="onboarded_ngos",
+        help_text="Links to the Super-Admin who approved the NGO."
+    )
+
+    activated_at = models.DateTimeField(
+        null=True, 
+        blank=True,
+        help_text="Date when the Super-Admin finalized the onboarding."
+    )
+
+    class Meta:
+        db_table = 'NGO'
+        verbose_name = "NGO Institution"
+        verbose_name_plural = "NGO Institutions"
+
+    def __str__(self):
+        return self.ngo_name
 class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableModel, UUIDModel):
     """
     USER Table - Section 3.4.2.1 (Unified Identity & Access Management)
