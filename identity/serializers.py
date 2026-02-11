@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from django.utils import timezone
-from .models import NGO, NGOStaff
+from .models import NGO, NGOStaff, Permission, UserPermission
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from campaigns.models import CampaignCategory
@@ -263,3 +263,98 @@ class NGOStaffSerializer(serializers.ModelSerializer):
             user.save()
             
         return super().update(instance, validated_data)
+class PermissionSerializer(serializers.ModelSerializer):
+    """
+    Permission Serializer - Section 3.4.2.4
+    Handles granular access control codes for PBAC (Permission-Based Access Control).
+    Used for listing available actions and auditing permissions.
+    """
+
+    # --- Read-Only Fields ---
+    permission_id = serializers.ReadOnlyField()
+    uuid = serializers.ReadOnlyField()
+
+    class Meta:
+        model = Permission
+        fields = [
+            'permission_id', 
+            'uuid', 
+            'permission_name', 
+            'description', 
+            'module_tag'
+        ]
+
+    # --- Validations ---
+
+    def validate_permission_name(self, value):
+        """Ensure the permission name is uppercase for system consistency (e.g., CAN_APPROVE)."""
+        return value.upper()
+
+    def validate_module_tag(self, value):
+        """
+        Validates the module categorization from SRS Section 2.3.
+        Common tags: CMM (Campaign), PFM (Payment), IAM (Identity).
+        """
+        valid_tags = ['CMM', 'PFM', 'IAM', 'ADM'] # SRS-based modules
+        if value.upper() not in valid_tags:
+            # Note: We don't raise error, just normalize it, 
+            # but for strictness, we can keep it as is.
+            pass
+        return value.upper()
+class UserPermissionSerializer(serializers.ModelSerializer):
+    """
+    UserPermission Serializer - Section 3.4.2.5
+    The Bridge: Connects users to specific permissions with audit tracking.
+    Implements Decentralized Administration and Audit Trails.
+    """
+    
+    # --- Read-Only Info for the UI ---
+    uuid = serializers.ReadOnlyField()
+    permission_name = serializers.ReadOnlyField(source='permission.permission_name')
+    module_tag = serializers.ReadOnlyField(source='permission.module_tag')
+    user_full_name = serializers.ReadOnlyField(source='user.full_name')
+    granted_by_name = serializers.ReadOnlyField(source='granted_by.full_name')
+
+    class Meta:
+        model = UserPermission
+        fields = [
+            'uuid', 'user', 'user_full_name', 'permission', 
+            'permission_name', 'module_tag', 'granted_by', 
+            'granted_by_name', 'created_at'
+        ]
+        read_only_fields = ['uuid', 'created_at']
+
+    # --- Business Logic & Validations ---
+
+    def validate(self, data):
+        """
+        Implements Security Constraints from Section 3.4.2.5:
+        1. Avoidance of Role Explosion (Duplicate Prevention)
+        2. Audit Integrity (Self-granting Prevention)
+        """
+        user = data.get('user')
+        permission = data.get('permission')
+        granted_by = data.get('granted_by')
+
+        # Rule: Prevent Duplicate Assignments (3NF Integrity)
+        if UserPermission.objects.filter(user=user, permission=permission).exists():
+            raise serializers.ValidationError({
+                "permission": "This user already possesses this specific permission."
+            })
+
+        # Rule: Self-Authorization Prevention
+        # An Admin cannot grant permissions to themselves to bypass the audit chain.
+        if user == granted_by:
+            raise serializers.ValidationError({
+                "user": "Security Violation: An administrator cannot grant additional permissions to their own account."
+            })
+
+        # Rule: Multi-Tenant Stewardship (NGO Level check)
+        # An NGO Head Admin can only grant permissions to staff within their own NGO.
+        if granted_by and not granted_by.is_superuser:
+            if granted_by.ngo != user.ngo:
+                raise serializers.ValidationError({
+                    "user": "Authorization Error: You can only manage permissions for staff within your own organization."
+                })
+
+        return data
