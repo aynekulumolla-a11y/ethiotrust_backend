@@ -1,152 +1,104 @@
+from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from django.db import models
-from django.contrib.auth.models import AbstractUser
-from core.models import BaseModel
+from core.models import TimeStampedModel, ActivatableModel, UUIDModel
+from .managers import MyManager
 
-class User(AbstractUser, BaseModel):
+class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableModel, UUIDModel):
     """
-    3.4.2.1 Entity: USER
-    EthioTrust platform ka core identity repository. 
-    Ye Unified Identity Management (FR-1.1) aur progressive KYC ko support karta hai.
+    USER Table - Section 3.4.2.1 (Unified Identity & Access Management)
+    Represents Donors, Campaigners, NGO Admins, and NGO Staff.
+    Implementation includes Fayda-Anchored JWT logic and Trust Level thresholds.
     """
 
-    # phone_number: Level 1 SMS verification ke liye primary identifier.
-    # Constraints: UNIQUE, NOT NULL
+    # --- Primary Key ---
+    user_id = models.BigAutoField(primary_key=True)
+
+    # --- Identity Fields (Section 3.4.2.1) ---
+    full_name = models.CharField(
+        max_length=255, 
+        help_text="Legal name must match Fayda ID records for Level 2."
+    )
     phone_number = models.CharField(
         max_length=15, 
         unique=True, 
-        null=False, 
-        blank=False,
-        help_text="Primary identifier for Level 1 SMS verification."
+        null=True, 
+        blank=True,
+        help_text="Primary login for local users (linked to Telebirr/CBE-Birr)."
     )
-
-    # email: Secure notifications aur MFA ke liye upyog hota hai.
-    # Constraints: UNIQUE, NOT NULL
     email = models.EmailField(
         max_length=100, 
         unique=True, 
-        null=False, 
-        blank=False,
-        help_text="Used for secure notifications and MFA."
-    )
-
-    # trust_level: ENUM ('1', '2', '3')
-    # Level 1: Registered, Level 2: Donor, Level 3: Verified Campaigner.
-    class TrustLevel(models.TextChoices):
-        LEVEL_1 = '1', 'Registered'
-        LEVEL_2 = '2', 'Donor'
-        LEVEL_3 = '3', 'Verified Campaigner'
-
-    trust_level = models.CharField(
-        max_length=1,
-        choices=TrustLevel.choices,
-        default=TrustLevel.LEVEL_1,
-        help_text="KYC Levels: 1 (Basic), 2 (Donor), 3 (Verified Campaigner)"
-    )
-
-    # fayda_status: National ID integration ki safalta darshata hai.
-    # Constraints: Default FALSE
-    fayda_status = models.BooleanField(
-        default=False,
-        help_text="High-integrity flag indicating successful National ID (Fayda) integration."
-    )
-
-    # Django authentication configuration
-    # Hum email ko hi login username ke roop mein set kar rahe hain (Modern practice).
-    USERNAME_FIELD = 'email'
-    REQUIRED_FIELDS = ['username', 'phone_number']
-
-    class Meta:
-        verbose_name = "User"
-        verbose_name_plural = "Users"
-        # Database table name as per logical design
-        db_table = 'users'
-
-    def __str__(self):
-        return f"{self.email} - Level {self.trust_level}"
-    # 3.4.2.2 Entity: NGO
-class NGO(BaseModel):
-    """
-    The NGO table represents the legal and institutional entities registered on the platform.
-    It is designed for Multi-Tenant Data Isolation (FR-1.5) and handles the 
-    30-Day PoD Compliance Hard-Lock (FR-2.4) logic.
-    """
-
-    # admin_user_id: Links the NGO to its legal representative (Head Admin).
-    # Constraints: FK (USER.user_id), NOT NULL, PROTECT
-    admin_user = models.ForeignKey(
-        User, 
-        on_delete=models.PROTECT, 
-        related_name='managed_ngos',
-        db_column='admin_user_id',
-        help_text="Links the NGO to its legal representative (Head Admin)."
-    )
-
-    # ngo_name: Official registered name of the NGO.
-    # Constraints: VARCHAR(150), NOT NULL
-    ngo_name = models.CharField(
-        max_length=150, 
-        null=False, 
-        blank=False,
-        help_text="Official registered name of the NGO."
-    )
-
-    # license_number: The trade/operating license number for verification.
-    # Constraints: VARCHAR(50), UNIQUE, NOT NULL
-    license_number = models.CharField(
-        max_length=50, 
-        unique=True, 
-        null=False, 
-        blank=False,
-        help_text="The trade/operating license number for verification."
-    )
-
-    # acso_id: Registration ID from the Authority for Civil Society Org.
-    # Constraints: VARCHAR(50), UNIQUE, NOT NULL
-    acso_id = models.CharField(
-        max_length=50, 
-        unique=True, 
-        null=False, 
-        blank=False,
-        help_text="Registration ID from the Authority for Civil Society Org (ACSO)."
-    )
-
-    # bank_account_chapa: Verified IBAN/Account for Chapa 95/5 split execution.
-    # Constraints: VARCHAR(34), NOT NULL
-    bank_account_chapa = models.CharField(
-        max_length=34, 
-        null=False, 
-        blank=False,
-        help_text="Verified IBAN/Account for Chapa 95/5 split execution."
-    )
-
-    # is_locked: Programmatic flag that disables "Approve" and "Create" capabilities.
-    # Constraints: BOOLEAN, Default: FALSE
-    is_locked = models.BooleanField(
-        default=False,
-        help_text="Reactive flag: TRUE if a campaign exceeds 30 days without PoD."
-    )
-
-    # office_address: Verified physical location for ACSO compliance.
-    # Constraints: TEXT, NOT NULL
-    office_address = models.TextField(
-        null=False, 
-        blank=False,
-        help_text="Verified physical location for ACSO compliance."
-    )
-
-    # activated_at: Date when the Super-Admin approved the NGO account.
-    # Constraints: TIMESTAMP, Nullable
-    activated_at = models.DateTimeField(
         null=True, 
         blank=True,
-        help_text="Timestamp when the Super-Admin approved the NGO account."
+        help_text="Required for NGO accounts and Social Auth users."
     )
 
+    # --- Authentication Metadata ---
+    AUTH_PROVIDERS = [
+        ('local', 'Local'),
+        ('google', 'Google'),
+        ('facebook', 'Facebook'),
+    ]
+    auth_provider = models.CharField(
+        max_length=20, 
+        choices=AUTH_PROVIDERS, 
+        default='local'
+    )
+    social_id = models.CharField(max_length=255, unique=True, null=True, blank=True)
+
+    # --- Trust Levels & Verification (Section 1.4 & 5.1.2) ---
+    TRUST_LEVEL_CHOICES = [
+        (1, 'Level 1: Basic (Small Donations)'),
+        (2, 'Level 2: Verified (Campaigns & High-Value Transactions)'),
+    ]
+    trust_level = models.SmallIntegerField(
+        choices=TRUST_LEVEL_CHOICES, 
+        default=1,
+        help_text="Level 2 is mandatory for campaign creation and threshold-exceeding donations."
+    )
+    
+    fayda_status = models.BooleanField(
+        default=False, 
+        help_text="Flag indicating successful National ID API verification."
+    )
+
+    # --- System Access & Security ---
+    is_staff = models.BooleanField(
+        default=False, 
+        help_text="Access flag for NGO Admins and Staff dashboards."
+    )
+    is_superuser = models.BooleanField(
+        default=False, 
+        help_text="Platform Owner (EthioTrust) with global access."
+    )
+    mfa_enabled = models.BooleanField(
+        default=False, 
+        help_text="Extra security layer (Mandatory for NGO accounts)."
+    )
+
+    # --- Institutional Linkage (Section 3.4.2.1 Implementation Logic) ---
+    # NGO linkage is handled here, but granular permissions are in NGO_STAFF table.
+    # Note: 'NGO' model must be defined before migrations can run.
+    ngo = models.ForeignKey(
+        'NGO', 
+        on_delete=models.SET_NULL, 
+        null=True, 
+        blank=True, 
+        related_name='associated_users',
+        help_text="The organization the user belongs to (if NGO staff)."
+    )
+
+    # --- Manager ---
+    objects = MyManager()
+
+    # --- Configuration ---
+    USERNAME_FIELD = 'phone_number' # Login identity
+    REQUIRED_FIELDS = ['full_name', 'email']
+
     class Meta:
-        verbose_name = "NGO"
-        verbose_name_plural = "NGOs"
-        # Database table name as per logical design
-        db_table = 'ngos'
+        db_table = 'USER' # Enforcing table name from Section 3.4.2.1
+        verbose_name = 'User'
+        verbose_name_plural = 'Users'
 
     def __str__(self):
-        return self.ngo_name
+        return f"{self.full_name} ({self.phone_number or self.email})"

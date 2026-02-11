@@ -2,26 +2,25 @@ from django.contrib.auth.models import BaseUserManager
 
 class MyManager(BaseUserManager):
     """
-    Custom manager for the EthioTrust Platform.
-    This manager handles user creation using phone numbers as the primary identifier,
-    while also supporting email-based social authentication and Trust Level logic.
+    Custom manager for the EthioTrust Platform (Section 3.4.2.1).
+    Handles identity creation for Donors, Campaigners, NGO Staff, and Super Admins.
     """
 
     def create_user(self, phone_number=None, email=None, password=None, **extra_fields):
         """
-        Creates and saves a User with the given phone number or email.
-        Default trust_level is set to 1 (Basic Registered User).
+        Creates a basic user (Level 1). 
+        Password hashing is handled by user.set_password().
         """
         if not phone_number and not email:
             raise ValueError('The User must have either a phone number or an email address')
 
-        # Normalize email address to lowercase
         if email:
             email = self.normalize_email(email)
 
-        # Set default values based on EthioTrust Logic (Document Section 3.4.2.1)
-        extra_fields.setdefault('trust_level', 1)
+        # Default values for all new registrations (Section 1.4)
+        extra_fields.setdefault('trust_level', 1) # Level 1: Registered
         extra_fields.setdefault('fayda_status', False)
+        extra_fields.setdefault('is_active', True)
 
         user = self.model(
             phone_number=phone_number,
@@ -29,24 +28,22 @@ class MyManager(BaseUserManager):
             **extra_fields
         )
 
-        # If it's a social login, the password might be empty initially
         if password:
-            user.set_password(password)
+            user.set_password(password) # Password Hashing happens here
         else:
-            # Sets an unusable password for OAuth-based registrations
-            user.set_unusable_password()
+            user.set_unusable_password() # For Social/OAuth logins
 
         user.save(using=self._db)
         return user
 
     def create_superuser(self, phone_number, password=None, **extra_fields):
         """
-        Creates and saves a Superuser with the given phone number and password.
-        Superusers are granted Trust Level 3 by default.
+        Creates a Platform Admin. 
+        Superusers are verified by default (Level 2).
         """
         extra_fields.setdefault('is_staff', True)
         extra_fields.setdefault('is_superuser', True)
-        extra_fields.setdefault('trust_level', 3)
+        extra_fields.setdefault('trust_level', 2) # Level 2: Verified
 
         if extra_fields.get('is_staff') is not True:
             raise ValueError('Superuser must have is_staff=True.')
@@ -55,13 +52,14 @@ class MyManager(BaseUserManager):
 
         return self.create_user(phone_number=phone_number, password=password, **extra_fields)
 
-    def create_ngo_admin(self, phone_number, email, password, **extra_fields):
+    def create_ngo_user(self, phone_number, email, password, **extra_fields):
         """
-        Helper method to create an NGO Administrator.
-        NGO Admins are manually verified and assigned Trust Level 3 directly.
+        Helper method for creating NGO Staff/Admins.
+        NGO staff are verified entities (Level 2) and have staff access.
         """
-        extra_fields.setdefault('trust_level', 3)
-        extra_fields.setdefault('is_staff', True)
+        # NGO Admins represent the institution, so they are pre-verified.
+        extra_fields.setdefault('trust_level', 2) # Level 2: Verified
+        extra_fields.setdefault('is_staff', True) # Required to access NGO dashboards
         
         return self.create_user(
             phone_number=phone_number, 
