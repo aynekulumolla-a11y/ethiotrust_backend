@@ -3,6 +3,8 @@ from django.db import models
 from django.conf import settings
 from core.models import TimeStampedModel, ActivatableModel, UUIDModel
 from .managers import MyManager
+from core import constants as C
+
 
 
 class NGO(TimeStampedModel, ActivatableModel, UUIDModel):
@@ -17,19 +19,20 @@ class NGO(TimeStampedModel, ActivatableModel, UUIDModel):
 
     # --- Institutional Identification ---
     ngo_name = models.CharField(
-        max_length=255, 
+        max_length=C.FIELD_LIMITS['NAME'],
         unique=True, 
         help_text="Official registered name of the NGO."
     )
     license_number = models.CharField(
-        max_length=100, 
+        max_length=C.FIELD_LIMITS['ID_NUMBER'],
         unique=True, 
         help_text="Verified trade/operating license number."
     )
     acso_certificate = models.CharField(
-        max_length=100, 
+        max_length=C.FIELD_LIMITS['ID_NUMBER'],
         unique=True, 
-        help_text="Registration ID from the Authority for Civil Society Organizations.")
+        help_text="Registration ID from the Authority for Civil Society Organizations."
+        )
     supported_sectors = models.ManyToManyField(
         'campaigns.CampaignCategory', 
         related_name='eligible_ngos',
@@ -95,18 +98,18 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
 
     # --- Identity Fields (Section 3.4.2.1) ---
     full_name = models.CharField(
-        max_length=255, 
+        max_length=C.FIELD_LIMITS['NAME'],
         help_text="Legal name must match Fayda ID records for Level 2."
     )
     phone_number = models.CharField(
-        max_length=15, 
+        max_length=C.FIELD_LIMITS['PHONE'], 
         unique=True, 
         null=True, 
         blank=True,
         help_text="Primary login for local users (linked to Telebirr/CBE-Birr)."
     )
     email = models.EmailField(
-        max_length=100, 
+        max_length=C.FIELD_LIMITS['EMAIL'], 
         unique=True, 
         null=True, 
         blank=True,
@@ -115,9 +118,9 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
 
     # --- Authentication Metadata ---
     AUTH_PROVIDERS = [
-        ('local', 'Local'),
-        ('google', 'Google'),
-        ('facebook', 'Facebook'),
+        (C.AUTH_PROVIDERS['LOCAL'], 'Local'),
+        (C.AUTH_PROVIDERS['GOOGLE'], 'Google'),
+        (C.AUTH_PROVIDERS['FACEBOOK'], 'Facebook'),
     ]
     auth_provider = models.CharField(
         max_length=20, 
@@ -128,8 +131,8 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
 
     # --- Trust Levels & Verification (Section 1.4 & 5.1.2) ---
     TRUST_LEVEL_CHOICES = [
-        (1, 'Level 1: Basic (Small Donations)'),
-        (2, 'Level 2: Verified (Campaigns & High-Value Transactions)'),
+        (C.TRUST_LEVELS['BASIC'], 'Level 1: Basic'),
+        (C.TRUST_LEVELS['VERIFIED'], 'Level 2: Verified'),
     ]
     trust_level = models.SmallIntegerField(
         choices=TRUST_LEVEL_CHOICES, 
@@ -208,8 +211,8 @@ class NGOStaff(TimeStampedModel, ActivatableModel, UUIDModel):
 
     # --- Roles & Permissions ---
     ROLE_CHOICES = [
-        ('Reviewer', 'Reviewer (Campaign Vetting)'),
-        ('Accountant', 'Accountant (PoD & Finance)'),
+        (C.ROLES['REVIEWER'], 'Reviewer (Campaign Vetting)'),
+        (C.ROLES['ACCOUNTANT'], 'Accountant (PoD & Finance)'),
     ]
     staff_role = models.CharField(
         max_length=20, 

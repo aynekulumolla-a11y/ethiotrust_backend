@@ -4,6 +4,7 @@ from .models import NGO, NGOStaff, Permission, UserPermission
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from campaigns.models import CampaignCategory
+from core import constants as C
 
 
 User = get_user_model()
@@ -51,7 +52,7 @@ class NGOSerializer(serializers.ModelSerializer):
         """
         if not value or not value.isdigit():
             raise serializers.ValidationError(
-                "A valid numeric bank account is required for Chapa 95/5 split execution."
+                f"A valid numeric bank account is required for Chapa {C.FEES['PLATFORM']}/{C.FEES['NGO_SHARE']} split."
             )
         if len(value) < 10:
             raise serializers.ValidationError("Bank account number is too short.")
@@ -137,9 +138,9 @@ class UserSerializer(serializers.ModelSerializer):
         - Local Auth: Requires Phone, Email, and Password.
         - Social Auth: Requires Social ID and Provider.
         """
-        auth_provider = data.get('auth_provider', 'local')
+        auth_provider = data.get('auth_provider', C.AUTH_PROVIDERS['LOCAL'])
 
-        if auth_provider == 'local':
+        if auth_provider == C.AUTH_PROVIDERS['LOCAL']:
             # Rule: Local users must have a login identity (Phone) and a password
             if not data.get('phone_number'):
                 raise serializers.ValidationError({"phone_number": "Phone number is required for local registration."})
@@ -246,7 +247,7 @@ class NGOStaffSerializer(serializers.ModelSerializer):
         user = staff_profile.user
         user.ngo = staff_profile.ngo
         user.is_staff = True  # Grants access to the NGO Dashboard
-        user.mfa_enabled = True # Mandatory for NGO accounts (NFR-2.4.1.2)
+        user.mfa_enabled = C.AUTH_CONFIG['MFA_ENABLED'] # Mandatory for NGO accounts (NFR-2.4.1.2)
         user.save()
         
         return staff_profile
