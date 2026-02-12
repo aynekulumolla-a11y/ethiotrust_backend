@@ -324,3 +324,31 @@ class UserPermission(TimeStampedModel, ActivatableModel, UUIDModel):
 
     def __str__(self):
         return f"{self.user.full_name} -> {self.permission.permission_name}"
+class NGOBlacklist(TimeStampedModel, UUIDModel):
+    """
+    NGO_BLACKLIST - አንድ NGO አንድን ተጠቃሚ በራሱ ደረጃ የሚከለክልበት።
+    """
+    ngo = models.ForeignKey('NGO', on_delete=models.CASCADE, related_name='blacklisted_users')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='blocked_by_ngos')
+    reason = models.TextField(help_text="Blacklist የተደረገበት ምክንያት")
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, 
+        on_delete=models.SET_NULL, 
+        null=True, 
+        related_name='manual_blocks'
+    )
+
+    class Meta:
+        db_table = 'NGO_BLACKLIST'
+        unique_together = ('ngo', 'user')
+
+class GlobalFaydaBlacklist(TimeStampedModel):
+    """
+    GLOBAL_FAYDA_BLACKLIST - በሲስተም ደረጃ የታገዱ መታወቂያዎች።
+    """
+    fayda_id_hash = models.CharField(max_length=255, unique=True)
+    reason = models.TextField()
+    original_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+
+    class Meta:
+        db_table = 'GLOBAL_FAYDA_BLACKLIST'

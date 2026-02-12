@@ -352,3 +352,11 @@ class UserPermissionSerializer(serializers.ModelSerializer):
 
         
         return UserPermission.objects.get(user=target_user, permission=permission_obj)
+class UserBlacklistSerializer(serializers.Serializer):
+    user_id = serializers.IntegerField()
+    reason = serializers.CharField(min_length=10)
+
+    def validate_user_id(self, value):
+        if not User.objects.filter(id=value).exists():
+            raise serializers.ValidationError("ተጠቃሚው በሲስተሙ ውስጥ የለም።")
+        return value

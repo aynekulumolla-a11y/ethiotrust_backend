@@ -3,7 +3,8 @@ from django.utils import timezone
 from django.core.cache import cache
 from datetime import timedelta
 from core import constants as C
-from .models import NGO, NGOStaff, User, Permission, UserPermission
+from .models import NGO, NGOStaff, User, Permission, UserPermission,NGOBlacklist, GlobalFaydaBlacklist
+from django.db import transaction
 from .utils import (
     log_identity_audit, 
     set_cached_verification_status, 
@@ -360,3 +361,57 @@ class GovernanceService:
             f"Admin Transfer for {ngo.ngo_name}: From {old_admin.full_name} to {new_admin.full_name}"
         )
         return ngo
+class ReputationService:
+    """
+    SRS Section 5.1.2: Fraud Prevention & Reputation Tracking.
+    Implements multi-tenant local blacklisting and automated global banning.
+    """
+    @staticmethod
+    @transaction.atomic
+    def blacklist_user_locally(reviewer, target_user, reason):
+        """
+        1. NGO-Level Blacklist (Local Block)
+        2. Reputation Counter (Threshold Logic)
+        3. Automated Global Ban (System Block)
+        """
+        # ሀ. Local Blacklist መመዝገብ (Avoid duplicates with get_or_create)
+        NGOBlacklist.objects.get_or_create(
+            ngo=reviewer.ngo,
+            user=target_user,
+            defaults={
+                'reason': reason, 
+                'reviewer': reviewer
+            }
+        )
+
+        # ለ. ቆጠራ (ስንት NGOዎች ብላክሊስት አድርገውታል?)
+        # .distinct('ngo') መጠቀሙ አንድ NGO ደጋግሞ ሪፖርት ቢያደርግ እንደ አንድ እንዲቆጠር ያደርጋል
+        blacklist_count = NGOBlacklist.objects.filter(user=target_user).values('ngo').distinct().count()
+
+        # ሐ. Threshold Logic
+        if blacklist_count == 2:
+            # ማስጠንቀቂያ መላክ (Notification Module ሲሰራ እዚህ ይጠራል)
+            log_identity_audit(target_user, "SECURITY_WARNING", f"Reached {blacklist_count} NGO blocks. Warning issued.")
+            # TODO: apps.notifications.services.send_warning(target_user)
+
+        elif blacklist_count >= 3:
+            # Global Ban Execution
+            target_user.is_active = False
+            target_user.save(update_fields=['is_active'])
+            
+            # Fayda ID-ውን ለዘላለም ማገድ (መታወቂያው ካለ ብቻ)
+            # በ User ሞዴልህ ላይ 'fayda_status' ስላለ እሱን ቼክ እናደርጋለን
+            if target_user.fayda_status:
+                # ማሳሰቢያ፡ በ User ሞዴልህ ላይ 'fayda_id_hash' የሚል ፊልድ መኖሩን እርግጠኛ ሁን
+                fayda_val = getattr(target_user, 'fayda_id_hash', f"UNKNOWN_{target_user.user_id}")
+                GlobalFaydaBlacklist.objects.get_or_create(
+                    fayda_id_hash=fayda_val,
+                    defaults={
+                        'reason': f"Automated Ban: Flagged by {blacklist_count} separate NGOs.", 
+                        'original_user': target_user
+                    }
+                )
+            
+            log_identity_audit(target_user, "GLOBAL_BAN_EXECUTED", f"User deactivated after {blacklist_count} reports.")
+            
+        return blacklist_count
