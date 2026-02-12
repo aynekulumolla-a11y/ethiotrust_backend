@@ -211,8 +211,8 @@ class NGOStaff(TimeStampedModel, ActivatableModel, UUIDModel):
 
     # --- Roles & Permissions ---
     ROLE_CHOICES = [
-        (C.ROLES['REVIEWER'], 'Reviewer (Campaign Vetting)'),
-        (C.ROLES['ACCOUNTANT'], 'Accountant (PoD & Finance)'),
+        (C.ROLES['REVIEWER'], 'Reviewer'),
+        (C.ROLES['ACCOUNTANT'], 'Accountant'),
     ]
     staff_role = models.CharField(
         max_length=20, 

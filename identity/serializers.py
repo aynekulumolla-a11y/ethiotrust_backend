@@ -88,20 +88,14 @@ class NGOSerializer(serializers.ModelSerializer):
 
         return data
 
+    @transaction.atomic
     def create(self, validated_data):
         """
-        Finalizes the onboarding process (Section 3.4.2.2).
-        Automatically records the activation timestamp upon creation.
+        Fixed: Correctly calling NGOService without nesting.
         """
-        supported_sectors = validated_data.pop('supported_sectors', [])
-        validated_data['activated_at'] = timezone.now()
-        
-        ngo = NGO.objects.create(**validated_data)
-        
-        # Now link the sectors from the campaigns app
-        ngo.supported_sectors.set(supported_sectors)
-        
-        return ngo
+        from .services import NGOService
+        onboarded_by = self.context['request'].user
+        return NGOService.onboard_ngo(onboarded_by, validated_data)
 
 class UserSerializer(serializers.ModelSerializer):
     """
@@ -158,19 +152,22 @@ class UserSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, validated_data):
         """
-        Implementation Logic: Progressive KYC (FR-1.1).
-        All accounts are created at Trust Level 1 by default.
+        Enhanced: Using SocialAuthService-like logic or direct UserService 
+        to ensure consistency in registration.
         """
         password = validated_data.pop('password', None)
-        
-        # User instance creation
+        validated_data['trust_level'] = C.TRUST_LEVELS['BASIC']
+        validated_data['is_staff'] = False
+        validated_data['fayda_status'] = False
+        validated_data['ngo'] = None
         user = User.objects.create(**validated_data)
-
-        # Secure password hashing for local users
+        
         if password:
             user.set_password(password)
-            user.save()
-            
+        else:
+            user.set_unusable_password()
+        
+        user.save()
         return user
 
 class FaydaVerificationSerializer(serializers.Serializer):
@@ -222,7 +219,8 @@ class NGOStaffSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 "onboarded_by": "Conflict of Interest: An admin cannot onboard themselves as a staff member."
             })
-
+        if NGOStaff.objects.filter(ngo=target_ngo, user=target_user).exists():
+            raise serializers.ValidationError("This user is already a staff member of this NGO.")
         # Rule: Multi-Tenant Stewardship Check
         # The Admin who creates this staff must belong to the target NGO
         if onboarded_by_admin and onboarded_by_admin.ngo != target_ngo:
@@ -234,34 +232,27 @@ class NGOStaffSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
-        """
-        Custom create to enforce FR-1.3 & FR-1.5:
-        When a staff record is created, the User instance must be updated 
-        to reflect their NGO affiliation and staff status.
-        """
-        # Create the staff linking record
-        staff_profile = NGOStaff.objects.create(**validated_data)
-        
-        # Syncing the User Identity (Multi-Tenant Isolation)
-        # Section 3.4.2.1: Link the unified account to the institution
-        user = staff_profile.user
-        user.ngo = staff_profile.ngo
-        user.is_staff = True  # Grants access to the NGO Dashboard
-        user.mfa_enabled = C.AUTH_CONFIG['MFA_ENABLED'] # Mandatory for NGO accounts (NFR-2.4.1.2)
-        user.save()
-        
-        return staff_profile
-
+        from .services import StaffService
+        admin_user = self.context['request'].user
+        target_user = validated_data.pop('user')
+        role = validated_data.pop('staff_role')
+        staff, message = StaffService.add_staff(admin_user, target_user, role)
+        if not staff:
+            raise serializers.ValidationError(message)
+        return staff
+    @transaction.atomic
     def update(self, instance, validated_data):
         """
-        Handles Role or Permission changes (e.g., revoking can_approve).
+        Fixed: Now uses StaffService to handle deactivation properly.
         """
-        # If staff is deactivated, we should consider if they still have is_staff access
+        from .services import StaffService
+        admin_user = self.context['request'].user
         is_active = validated_data.get('is_active', instance.is_active)
-        if not is_active:
-            user = instance.user
-            user.is_staff = False
-            user.save()
+        
+        # Call the service to handle status change and access revocation
+        success, message = StaffService.update_staff_status(admin_user, instance, is_active)
+        if not success:
+            raise serializers.ValidationError({"detail": message})
             
         return super().update(instance, validated_data)
 class PermissionSerializer(serializers.ModelSerializer):
@@ -306,7 +297,6 @@ class UserPermissionSerializer(serializers.ModelSerializer):
     """
     UserPermission Serializer - Section 3.4.2.5
     The Bridge: Connects users to specific permissions with audit tracking.
-    Implements Decentralized Administration and Audit Trails.
     """
     
     # --- Read-Only Info for the UI ---
@@ -325,37 +315,40 @@ class UserPermissionSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['uuid', 'created_at']
 
-    # --- Business Logic & Validations ---
-
     def validate(self, data):
         """
-        Implements Security Constraints from Section 3.4.2.5:
-        1. Avoidance of Role Explosion (Duplicate Prevention)
-        2. Audit Integrity (Self-granting Prevention)
+        Maintains initial validation logic.
         """
         user = data.get('user')
         permission = data.get('permission')
         granted_by = data.get('granted_by')
 
-        # Rule: Prevent Duplicate Assignments (3NF Integrity)
         if UserPermission.objects.filter(user=user, permission=permission).exists():
-            raise serializers.ValidationError({
-                "permission": "This user already possesses this specific permission."
-            })
-
-        # Rule: Self-Authorization Prevention
-        # An Admin cannot grant permissions to themselves to bypass the audit chain.
-        if user == granted_by:
-            raise serializers.ValidationError({
-                "user": "Security Violation: An administrator cannot grant additional permissions to their own account."
-            })
-
-        # Rule: Multi-Tenant Stewardship (NGO Level check)
-        # An NGO Head Admin can only grant permissions to staff within their own NGO.
-        if granted_by and not granted_by.is_superuser:
-            if granted_by.ngo != user.ngo:
-                raise serializers.ValidationError({
-                    "user": "Authorization Error: You can only manage permissions for staff within your own organization."
-                })
+            raise serializers.ValidationError({"permission": "This user already has this permission."})
 
         return data
+
+    @transaction.atomic
+    def create(self, validated_data):
+        """
+        NEW: Overriding create to use the robust logic in PermissionService.
+        """
+        from .services import PermissionService
+        
+    
+        granted_by = self.context['request'].user
+        target_user = validated_data.get('user')
+        permission_obj = validated_data.get('permission')
+
+        
+        success, message = PermissionService.grant_permission(
+            granted_by=granted_by,
+            target_user=target_user,
+            permission_name=permission_obj.permission_name
+        )
+
+        if not success:
+            raise serializers.ValidationError({"detail": message})
+
+        
+        return UserPermission.objects.get(user=target_user, permission=permission_obj)
