@@ -5,17 +5,72 @@ from datetime import timedelta
 from core import constants as C
 from .models import NGO, NGOStaff, User, Permission, UserPermission,NGOBlacklist, GlobalFaydaBlacklist
 from django.db import transaction
+from rest_framework import serializers
 from .utils import (
     log_identity_audit, 
     set_cached_verification_status, 
     check_fayda_circuit_breaker
 )
 
+import random
+from django.core.mail import send_mail
+from django.conf import settings
+
 class IdentityVerificationService:
     """
     SRS Section 3.4.2.1: Unified Identity Verification.
-    Handles Progressive KYC (Level 1 -> Level 2) and Fayda API Integration.
+    Handles Progressive KYC (Level 1 -> Level 2), Email OTP, and Fayda API Integration.
     """
+
+    @staticmethod
+    @transaction.atomic
+    def register_local_user(user_data):
+        """
+        NEW: Handles local account creation and triggers verification.
+        Refactored from UserSerializer.create for better SOC (Separation of Concerns).
+        """
+        password = user_data.pop('password', None)
+        user_data['trust_level'] = C.TRUST_LEVELS['BASIC']
+        
+        # 1. Create the User record
+        user = User.objects.create(**user_data)
+        
+        # 2. Securely set password
+        if password:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+        
+        user.save()
+
+        # 3. Trigger Email OTP if email is provided
+        if user.email:
+            IdentityVerificationService.send_otp_email(user)
+            
+        log_identity_audit(user, "LOCAL_REGISTRATION", "Account created successfully. OTP triggered.")
+        return user
+
+    @staticmethod
+    def send_otp_email(user):
+        """
+        NEW: Generates a 6-digit OTP and sends it via Django's email backend.
+        """
+        otp_code = str(random.randint(100000, 999999))
+        cache_key = f"email_otp_{user.email}"
+        
+        # Store in cache for 10 minutes (600 seconds)
+        cache.set(cache_key, otp_code, timeout=600) 
+
+        # Task: In production, move this to a Celery worker
+        send_mail(
+            subject="EthioTrust - Verify Your Email",
+            message=f"Your verification code is: {otp_code}. It will expire in 10 minutes.",
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[user.email],
+            fail_silently=True,
+        )
+        return True
+
     @staticmethod
     def check_donation_eligibility(user, amount):
         if amount > C.LIMITS['L1_MAX_DONATION_ETB']:
@@ -65,7 +120,6 @@ class IdentityVerificationService:
     @staticmethod
     def _is_name_compatible(current_name, legal_name):
         return legal_name.lower().startswith(current_name.lower()[:3])
-
 class SocialAuthService:
     """Handles Chapter 2.1: Password-less Social Authentication with Conflict Resolution."""
     @staticmethod
@@ -75,32 +129,37 @@ class SocialAuthService:
         provider = profile_data.get('auth_provider')
         email = profile_data.get('email')
         
-        # 1. Check if user already exists with this social ID
         user = User.objects.filter(social_id=social_id, auth_provider=provider).first()
         
         if not user:
-            # 2. CONFLICT CHECK: Check if email is already taken by a local account
             if email and User.objects.filter(email=email).exists():
-                # Link social ID to existing email account to prevent duplicates
                 user = User.objects.get(email=email)
+
+                ### አዲስ የተጨመረ - ተጠቃሚው ከታገደ እንዳይገባ ይከለክላል
+                if not user.is_active:
+                    raise serializers.ValidationError("This account has been deactivated.")
+
                 user.social_id = social_id
                 user.auth_provider = provider
                 user.save(update_fields=['social_id', 'auth_provider'])
                 log_identity_audit(user, "SOCIAL_LINKING", f"Linked {provider} to existing email account.")
             else:
-                # 3. CREATE NEW: Fresh social registration
                 user = User.objects.create(
                     full_name=profile_data.get('full_name'),
                     email=email,
                     social_id=social_id,
                     auth_provider=provider,
                     trust_level=C.TRUST_LEVELS['BASIC'],
-                    is_staff=False # Safety lock
+                    is_staff=False 
                 )
                 user.set_unusable_password() 
                 user.save()
                 log_identity_audit(user, "SOCIAL_REGISTRATION", f"User joined via {provider}.")
         
+        ### አዲስ የተጨመረ - ተጠቃሚው Active መሆኑን አረጋግጦ መመለስ
+        if user and not user.is_active:
+             raise serializers.ValidationError("Account is disabled.")
+             
         return user
 
 class ProfileService:
@@ -117,8 +176,8 @@ class ProfileService:
         return True, "Success"
 class NGOService:
     """
-    SRS Section 3.4.2.2: Institutional Onboarding & Governance Service.
-    Handles the end-to-end lifecycle of activating an NGO on the EthioTrust platform.
+    Institutional Onboarding & Governance Service (SRS Section 3.4.2.2).
+    Manages the lifecycle of activating NGOs and enforcing security policies.
     """
 
     @staticmethod
@@ -127,20 +186,19 @@ class NGOService:
         """
         Finalizes the onboarding process for a new NGO.
         
-        Business Logic Implemented:
-        - Decouples Many-to-Many and Foreign Key relationships for safe creation.
-        - Automatically assigns the Super-Admin who approved the registration.
-        - Enforces 'is_staff' status and MFA for the Head Admin (SRS 5.1.1).
-        - Links the User identity to the NGO entity for Multi-Tenant Isolation.
+        Business Logic:
+        - Creates the NGO institutional entity.
+        - Establishes Multi-Tenant isolation by linking the Head Admin to the NGO.
+        - Enforces mandatory MFA and 'is_staff' status for high-privileged roles.
+        - Registers the Admin in the NGO_STAFF table for workforce management.
         """
         
-        # 1. Extract Many-to-Many fields (Sectors) and the Admin User object
-        # This prevents errors during the NGO.objects.create() call
+        # 1. Extract Many-to-Many fields and the Head Admin object
+        # Popping these prevents errors during the NGO object creation
         admin_user = ngo_data.pop('admin_user')
         supported_sectors = ngo_data.pop('supported_sectors', [])
         
-        # 2. Add System-Generated Metadata (Section 3.4.2.2)
-        # Record who onboarded the NGO and when it was activated
+        # 2. Assign System-Generated Metadata
         ngo_data['activated_at'] = timezone.now()
         ngo_data['onboarded_by'] = onboarded_by
         ngo_data['admin_user'] = admin_user
@@ -148,92 +206,113 @@ class NGOService:
         # 3. Create the NGO Instance
         ngo = NGO.objects.create(**ngo_data)
         
-        # 4. Link Campaign Categories (Sectors)
-        # Assign the sectors the NGO is legally authorized to support
+        # 4. Assign authorized Campaign Sectors (M2M Relationship)
         if supported_sectors:
             ngo.supported_sectors.set(supported_sectors)
 
-        # 5. ELEVATE ADMIN USER STATUS (Security Enforcement)
-        # Per Section 5.1.1: Head Admins must have staff access and MFA enabled.
-        # This logic ensures the admin_user is properly linked to the NGO tenant.
-        admin_user.ngo = ngo           # Multi-tenant linkage
-        admin_user.is_staff = True     # Dashboard access
-        admin_user.mfa_enabled = True  # Mandatory MFA for high-privilege NGO roles
-        
-        # Save updated user profile fields
+        # 5. Security Enforcement & Identity Linking (SRS 5.1.1)
+        # Link the admin user to the NGO for data isolation
+        admin_user.ngo = ngo           
+        admin_user.is_staff = True     
+        admin_user.mfa_enabled = True  # High-privilege accounts must maintain MFA
         admin_user.save(update_fields=['ngo', 'is_staff', 'mfa_enabled'])
 
-        # 6. AUDIT TRAIL (Section 5.1.2-A)
-        # Maintain an immutable record of the onboarding for ACSO compliance
+        # 6. Assign Core Management Role in NGO_STAFF (CRITICAL)
+        # This allows the Head Admin to manage other staff members and review campaigns
+        NGOStaff.objects.get_or_create(
+            ngo=ngo,
+            user=admin_user,
+            defaults={
+                'staff_role': C.ROLES['REVIEWER'], # Defaulting to highest role
+                'can_approve': True,               # Permission to approve disbursements/campaigns
+                'onboarded_by': onboarded_by
+            }
+        )
+
+        # 7. Audit Logging for Compliance (SRS 5.1.2-A)
         log_identity_audit(
             onboarded_by, 
             "NGO_ONBOARDING", 
-            f"Institutional activation complete for '{ngo.ngo_name}'. "
-            f"Assigned Admin: {admin_user.full_name} (ID: {admin_user.user_id})"
+            f"Institutional activation finalized for '{ngo.ngo_name}'. "
+            f"Admin {admin_user.full_name} linked to tenant ID: {ngo.ngo_id}"
         )
         
         return ngo
-
 class StaffService:
     """
     SRS Section 3.4.2.3: NGO Workforce Management.
-    Handles staff recruitment, role assignment, and access revocation.
+    Handles recruitment, role-based permission enforcement, and lifecycle management.
     """
 
     @staticmethod
     @transaction.atomic
-    def add_staff(admin_user, target_user, role):
+    def add_staff(admin_user, target_user, role, can_approve=False):
         """
-        Recruits a user to an NGO.
-        - Enforces Multi-tenant isolation (Links user to admin's NGO).
-        - Elevates user status to is_staff.
-        - Enforces Mandatory MFA (Section 5.1.1).
+        Finalized Recruitment Logic for EthioTrust.
+        - Enforces Multi-Tenant isolation.
+        - Elevates User to Staff status with mandatory MFA.
+        - Grants 'can_approve' ONLY to Reviewers for campaign activation.
         """
-        # 1. Verification Logic: Ensure target is not already staff elsewhere
+        # 1. Multi-tenant Verification: Ensure user isn't already staff at another NGO
         if target_user.ngo and target_user.ngo != admin_user.ngo:
-            return None, "User is already affiliated with another NGO."
+            return None, f"Identity Conflict: User is already affiliated with {target_user.ngo.ngo_name}."
 
-        # 2. Update User Identity status
+        # 2. Update User Identity (Security Elevation)
         target_user.ngo = admin_user.ngo
         target_user.is_staff = True
-        target_user.mfa_enabled = True  # NFR-2.4.1.2: Mandatory for NGO staff
-        target_user.save()
+        target_user.mfa_enabled = True  # Mandatory for institutional accounts (SRS 5.1.1)
+        target_user.save(update_fields=['ngo', 'is_staff', 'mfa_enabled'])
 
-        # 3. Determine granular permission based on role
-        # Rule: Only Reviewers get 'can_approve' by default
-        can_approve = (role == C.ROLES['REVIEWER'])
+        # 3. Role-Based Permission Enforcement
+        # Although the Serializer handles this, we enforce it here as a second layer of security.
+        # Accountants NEVER get can_approve power in EthioTrust.
+        final_approval_power = can_approve if role == C.ROLES['REVIEWER'] else False
 
-        # 4. Create the NGOStaff linkage record
+        # 4. Create the NGOStaff linkage
         staff = NGOStaff.objects.create(
             ngo=admin_user.ngo,
             user=target_user,
             staff_role=role,
-            can_approve=can_approve,
+            can_approve=final_approval_power,
             onboarded_by=admin_user
         )
 
+        # 5. Professional Email Notification
+        send_mail(
+            subject="EthioTrust - NGO Staff Assignment",
+            message=(f"Hello {target_user.full_name},\n\n"
+                     f"You have been successfully onboarded as a {role} for {admin_user.ngo.ngo_name}.\n"
+                     "You can now access your institutional dashboard using your verified phone number.\n\n"
+                     "Best regards,\nEthioTrust Team"),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[target_user.email],
+            fail_silently=True,
+        )
+
+        # 6. Immutable Audit Trail (SRS 5.1.2-A)
         log_identity_audit(
             admin_user, 
             "STAFF_RECRUITMENT", 
-            f"Role {role} assigned to {target_user.full_name} for NGO {admin_user.ngo.ngo_name}"
+            f"Assigned {role} role (Approve: {final_approval_power}) to {target_user.full_name}"
         )
+        
         return staff, "Staff successfully added."
 
     @staticmethod
     @transaction.atomic
     def update_staff_status(admin_user, staff_instance, is_active):
         """
-        UC-02: Handles deactivation of staff members.
-        If a staff member is deactivated, their 'is_staff' dashboard access must be revoked.
+        Handles staff deactivation (UC-02).
+        Revokes dashboard access if the staff member is deactivated.
         """
-        # Security Check: Ensure admin belongs to the same NGO
+        # Security Check: Ensure the admin belongs to the same NGO as the staff member
         if admin_user.ngo != staff_instance.ngo:
             return False, "Unauthorized: Tenant mismatch."
 
         staff_instance.is_active = is_active
-        staff_instance.save()
+        staff_instance.save(update_fields=['is_active'])
 
-        # If deactivated, revoke system-level staff access
+        # Business Rule: If deactivated at NGO level, revoke system-wide staff status
         if not is_active:
             user = staff_instance.user
             user.is_staff = False
