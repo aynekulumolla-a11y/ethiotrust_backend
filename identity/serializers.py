@@ -5,23 +5,45 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from campaigns.models import CampaignCategory
 from core import constants as C
+from .validators import (
+    validate_ethiopian_phone, 
+    validate_chapa_bank_account, 
+    validate_password_strength,
+    validate_ngo_name_rules,
+    validate_fayda_id_format
+)
+
+
+User = get_user_model()
+
+
 
 
 User = get_user_model()
 
 class NGOSerializer(serializers.ModelSerializer):
     """
-    NGO Serializer - Based on EthioTrust Specification (Chapters 1-5).
-    Handles institutional onboarding, multi-tenant isolation, 
-    and compliance with the 30-day PoD hard-lock logic.
+    Serializer for NGO Institutional Onboarding.
+    Handles the registration of legal entities and links them to a Head Admin
+    via phone number lookup, ensuring multi-tenant data isolation.
     """
 
-    # --- Read-Only Fields (Section 3.4.2.2 & 5.1.2) ---
-    # These fields are managed by the system and cannot be altered via API
+    # --- Read-Only System Fields ---
     ngo_id = serializers.ReadOnlyField()
-    is_locked = serializers.ReadOnlyField()  # Controlled by PoD Compliance Monitor (FR-2.4)
     uuid = serializers.ReadOnlyField()
+    is_locked = serializers.ReadOnlyField()
     activated_at = serializers.ReadOnlyField()
+    onboarded_by = serializers.StringRelatedField(read_only=True)
+
+    # --- Identity Lookup & Validation ---
+    # Look up the Head Admin by phone number instead of internal database ID
+    admin_user = serializers.SlugRelatedField(
+        slug_field='phone_number',
+        queryset=User.objects.all(),
+        help_text="Identify the NGO Head Admin using their registered phone number."
+    )
+
+    # Slug reference for sector categories (e.g., 'Medical', 'Education')
     supported_sectors = serializers.SlugRelatedField(
         many=True,
         queryset=CampaignCategory.objects.all(),
@@ -31,59 +53,36 @@ class NGOSerializer(serializers.ModelSerializer):
     class Meta:
         model = NGO
         fields = [
-           'ngo_id', 'uuid', 'ngo_name', 'license_number', 
+            'ngo_id', 'uuid', 'ngo_name', 'license_number', 
             'acso_certificate', 'bank_account_chapa', 'supported_sectors',
             'is_locked', 'office_address', 'admin_user', 'onboarded_by', 'activated_at'
         ]
 
-    # --- Field Level Validations ---
     def validate_supported_sectors(self, values):
-        """Ensure at least one sector is assigned."""
+        """Ensure at least one sector is assigned to the NGO for compliance."""
         if not values:
-            raise serializers.ValidationError(
-                "An NGO must be linked to at least one supported sector."
-            )
+            raise serializers.ValidationError("An NGO must be linked to at least one supported sector.")
         return values
-
-    def validate_bank_account_chapa(self, value):
-        """
-        Validation for Section 1.4 & 4.2-B.
-        Ensures the bank account is valid for the instant 95/5 split execution.
-        """
-        if not value or not value.isdigit():
-            raise serializers.ValidationError(
-                f"A valid numeric bank account is required for Chapa {C.FEES['PLATFORM']}/{C.FEES['NGO_SHARE']} split."
-            )
-        if len(value) < 10:
-            raise serializers.ValidationError("Bank account number is too short.")
-        return value
-
-    def validate_ngo_name(self, value):
-        """Validation for Section 3.4.2.2: Name length requirement."""
-        if len(value) < 3:
-            raise serializers.ValidationError("Official NGO name must be at least 3 characters long.")
-        return value
-
-    # --- Object Level Validation (Cross-field Logic) ---
 
     def validate(self, data):
         """
-        Implements Business Logic from Section 3.4.2.2 & 5.1.2-B.
-        Ensures institutional stewardship and audit transparency.
+        Business Logic Validation for NGO Onboarding.
+        Ensures audit transparency and prevents multi-tenant conflicts.
         """
         admin_user = data.get('admin_user')
-        onboarded_by = data.get('onboarded_by')
+        # Retrieve the Super-Admin performing the onboarding from the request context
+        onboarded_by = self.context['request'].user
 
-        # Rule: Audit Transparency - The onboarder and the head admin must be different
+        # Rule 1: Separation of Duties - Super-Admin cannot be the Head Admin of the NGO
         if admin_user == onboarded_by:
             raise serializers.ValidationError({
-                "admin_user": "For audit transparency, the Head Admin cannot be the same person as the Super-Admin who onboarded the NGO."
+                "admin_user": "For audit transparency, the Super-Admin cannot be assigned as the NGO Head Admin."
             })
 
-        # Rule: Institutional Role Check - Head Admin must have 'is_staff' status
-        if admin_user and not admin_user.is_staff:
+        # Rule 2: Single Affiliation - A User can only be linked to one NGO
+        if admin_user.ngo is not None:
             raise serializers.ValidationError({
-                "admin_user": "The assigned NGO representative must have system-level staff status."
+                "admin_user": f"This user is already affiliated with '{admin_user.ngo.ngo_name}'."
             })
 
         return data
@@ -91,28 +90,35 @@ class NGOSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, validated_data):
         """
-        Fixed: Correctly calling NGOService without nesting.
+        Triggers the NGOService to handle complex multi-table creation 
+        and staff role elevation in a single transaction.
         """
         from .services import NGOService
         onboarded_by = self.context['request'].user
         return NGOService.onboard_ngo(onboarded_by, validated_data)
-
 class UserSerializer(serializers.ModelSerializer):
     """
-    Unified User Serializer - Section 3.4.2.1
-    Handles multiple registration flows (Local & Social) and implements 
-    Progressive KYC (Trust Level 1 to Level 2).
+    Unified User Serializer - Updated with Password Confirmation.
     """
-
-    # --- Write-Only Fields (Security) ---
     password = serializers.CharField(
+        write_only=True, 
+        required=False, 
+        validators=[validate_password_strength],
+        style={'input_type': 'password'}
+    )
+    
+    # አዲስ የተጨመረ - Password Confirmation field
+    password_confirm = serializers.CharField(
         write_only=True, 
         required=False, 
         style={'input_type': 'password'}
     )
 
-    # --- Read-Only Fields (Integrity) ---
-    # Users cannot manually upgrade their trust level or status
+    phone_number = serializers.CharField(
+        validators=[validate_ethiopian_phone],
+        required=False
+    )
+
     user_id = serializers.ReadOnlyField()
     trust_level = serializers.ReadOnlyField()
     fayda_status = serializers.ReadOnlyField()
@@ -123,43 +129,43 @@ class UserSerializer(serializers.ModelSerializer):
         fields = [
             'user_id', 'uuid', 'full_name', 'phone_number', 'email',
             'auth_provider', 'social_id', 'trust_level', 'fayda_status',
-            'is_staff', 'ngo', 'password','mfa_enabled'
+            'is_staff', 'ngo', 'password', 'password_confirm', 'mfa_enabled'
         ]
 
     def validate(self, data):
-        """
-        Implements Cross-Field Validation for Registration Types (Section 3.4.2.1).
-        - Local Auth: Requires Phone, Email, and Password.
-        - Social Auth: Requires Social ID and Provider.
-        """
+        """Cross-Field Identity Validation + Password Match Check"""
         auth_provider = data.get('auth_provider', C.AUTH_PROVIDERS['LOCAL'])
 
         if auth_provider == C.AUTH_PROVIDERS['LOCAL']:
-            # Rule: Local users must have a login identity (Phone) and a password
+            # 1. መጀመሪያ ፊልዶቹ መኖራቸውን እናረጋግጣለን
+            password = data.get('password')
+            password_confirm = data.get('password_confirm')
+            
             if not data.get('phone_number'):
-                raise serializers.ValidationError({"phone_number": "Phone number is required for local registration."})
-            if not data.get('password'):
-                raise serializers.ValidationError({"password": "Password is required for local registration."})
+                raise serializers.ValidationError({"phone_number": "Phone number is required for local accounts."})
+            if not password:
+                raise serializers.ValidationError({"password": "Password is required for local accounts."})
+            
+            # 2. የፓስዎርድ መመሳሰል ቼክ (The Confirmation Logic)
+            if password != password_confirm:
+                raise serializers.ValidationError({
+                    "password_confirm": "Passwords do not match. Please ensure both fields are identical."
+                })
         
-        elif auth_provider in ['google', 'facebook']:
-            # Rule: Social users must have a unique social identifier
+        elif auth_provider in [C.AUTH_PROVIDERS['GOOGLE'], C.AUTH_PROVIDERS['FACEBOOK']]:
             if not data.get('social_id'):
-                raise serializers.ValidationError({"social_id": "Social ID is required for social authentication."})
-            # Passwords are not required for social users
+                raise serializers.ValidationError({"social_id": "Social ID is required for third-party auth."})
         
         return data
 
     @transaction.atomic
     def create(self, validated_data):
-        """
-        Enhanced: Using SocialAuthService-like logic or direct UserService 
-        to ensure consistency in registration.
-        """
+        # password_confirm ን እናስወግዳለን (ወደ User.objects.create እንዳይላክ)
+        validated_data.pop('password_confirm', None)
+        
         password = validated_data.pop('password', None)
         validated_data['trust_level'] = C.TRUST_LEVELS['BASIC']
-        validated_data['is_staff'] = False
-        validated_data['fayda_status'] = False
-        validated_data['ngo'] = None
+        
         user = User.objects.create(**validated_data)
         
         if password:
@@ -169,31 +175,43 @@ class UserSerializer(serializers.ModelSerializer):
         
         user.save()
         return user
-
 class FaydaVerificationSerializer(serializers.Serializer):
     """
     Serializer for UC-01: Upgrade to Trust Level 2.
     Links the platform account to the National ID (Fayda) API.
+    Uses centralized validation for identity consistency.
     """
-    fayda_id = serializers.CharField(required=True)
+    # Simply link the validator from validators.py
+    fayda_id = serializers.CharField(
+        required=True, 
+        validators=[validate_fayda_id_format]
+    )
+    
+    # This name will be cross-checked with the Fayda API record in the service layer
     full_name = serializers.CharField(required=True)
 
-    def validate_fayda_id(self, value):
-        # Section 5.1.2-A: Basic format validation before API handshake
-        if not value.startswith('ET-'):
-            raise serializers.ValidationError("Fayda ID must follow the 'ET-XXXX' format.")
-        return value
 class NGOStaffSerializer(serializers.ModelSerializer):
     """
-    NGO_STAFF Serializer - Section 3.4.2.3 & UC-02
-    Implements institutional accountability and multi-tenant linkage.
+    Serializer for NGO_STAFF - Section 3.4.2.3 & UC-02.
+    Handles institutional linkage between a User and an NGO with 
+    automated field population and multi-tenant security checks.
     """
-    
-    # --- Read-Only Fields ---
+    user = serializers.SlugRelatedField(
+        queryset=User.objects.all(),
+        slug_field='phone_number',
+        help_text="The registered phone number of the user to be added as staff."
+    )
+    # --- Read-Only Fields (Populated by Backend) ---
     staff_id = serializers.ReadOnlyField()
     uuid = serializers.ReadOnlyField()
     
-    # To display human-readable info in the API response
+    # NGO is automatically linked to the logged-in Admin's organization
+    ngo = serializers.PrimaryKeyRelatedField(read_only=True)
+    
+    # Track who performed the onboarding for audit purposes
+    onboarded_by = serializers.PrimaryKeyRelatedField(read_only=True)
+    
+    # Readable display fields for API responses
     user_full_name = serializers.ReadOnlyField(source='user.full_name')
     ngo_name = serializers.ReadOnlyField(source='ngo.ngo_name')
 
@@ -204,53 +222,80 @@ class NGOStaffSerializer(serializers.ModelSerializer):
             'staff_role', 'can_approve', 'onboarded_by', 'is_active'
         ]
 
-    # --- Validations (Logic from Section 3.4.2.3) ---
-
     def validate(self, data):
         """
-        Ensures organizational integrity and prevents illegal self-onboarding.
+        Business Logic Validation for NGO Staff Onboarding.
+        Ensures organizational integrity and prevents illegal data linkage.
         """
+        request = self.context.get('request')
+        admin_user = request.user
         target_user = data.get('user')
-        onboarded_by_admin = data.get('onboarded_by')
-        target_ngo = data.get('ngo')
+        
+        # 1. Authorization: Ensure the requester is a verified NGO Head Admin
+        if not admin_user.ngo:
+            raise serializers.ValidationError(
+                "Authorization Error: You must be a Head Admin linked to an NGO to perform this action."
+            )
 
-        # Rule: Self-onboarding check
-        if target_user == onboarded_by_admin:
+        # 2. Conflict of Interest: Prevent admins from onboarding themselves
+        if target_user == admin_user:
             raise serializers.ValidationError({
-                "onboarded_by": "Conflict of Interest: An admin cannot onboard themselves as a staff member."
+                "user": "Constraint Error: An admin cannot onboard themselves as a staff member."
             })
-        if NGOStaff.objects.filter(ngo=target_ngo, user=target_user).exists():
-            raise serializers.ValidationError("This user is already a staff member of this NGO.")
-        # Rule: Multi-Tenant Stewardship Check
-        # The Admin who creates this staff must belong to the target NGO
-        if onboarded_by_admin and onboarded_by_admin.ngo != target_ngo:
-            raise serializers.ValidationError({
-                "onboarded_by": "Authorization Error: You can only onboard staff for your own NGO."
-            })
+
+        # 3. Data Integrity: Prevent duplicate staffing for the same NGO
+        if NGOStaff.objects.filter(ngo=admin_user.ngo, user=target_user).exists():
+            raise serializers.ValidationError(
+                "Integrity Error: This user is already an active staff member of your organization."
+            )
 
         return data
+
+
 
     @transaction.atomic
     def create(self, validated_data):
         from .services import StaffService
         admin_user = self.context['request'].user
         target_user = validated_data.pop('user')
-        role = validated_data.pop('staff_role')
-        staff, message = StaffService.add_staff(admin_user, target_user, role)
+        role = validated_data.get('staff_role')
+        
+        # ሰርቪሱ 'can_approve' እንዲጠቀም ዳታውን እናልፋለን
+        if role == C.ROLES['REVIEWER']:
+            can_approve = validated_data.get('can_approve', False)
+        else:
+            can_approve = False
+        
+        staff, message = StaffService.add_staff(
+            admin_user=admin_user, 
+            target_user=target_user, 
+            role=role,
+            can_approve=can_approve
+        )
+        
         if not staff:
-            raise serializers.ValidationError(message)
+            raise serializers.ValidationError({"detail": message})
+            
         return staff
+
     @transaction.atomic
     def update(self, instance, validated_data):
         """
-        Fixed: Now uses StaffService to handle deactivation properly.
+        Handles updates such as status changes or permission revokes.
+        Ensures audit trails are maintained via the service layer.
         """
         from .services import StaffService
+        
         admin_user = self.context['request'].user
         is_active = validated_data.get('is_active', instance.is_active)
         
-        # Call the service to handle status change and access revocation
-        success, message = StaffService.update_staff_status(admin_user, instance, is_active)
+        # Verify status change through StaffService
+        success, message = StaffService.update_staff_status(
+            admin_user=admin_user, 
+            instance=instance, 
+            is_active=is_active
+        )
+        
         if not success:
             raise serializers.ValidationError({"detail": message})
             
