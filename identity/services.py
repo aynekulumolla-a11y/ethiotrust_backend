@@ -6,7 +6,6 @@ from datetime import timedelta
 from core import constants as C
 from .models import NGO, NGOStaff, User, Permission, UserPermission,NGOBlacklist, GlobalFaydaBlacklist
 from django.db import transaction
-from rest_framework import serializers
 from .utils import (
     log_identity_audit, 
     set_cached_verification_status, 
@@ -279,27 +278,35 @@ class StaffService:
 
     @staticmethod
     @transaction.atomic
-    def add_staff(admin_user, target_user, role, can_approve=False):
+    @staticmethod
+    @transaction.atomic
+    def add_staff(admin_user, target_user, staff_data):
         """
         Finalized Recruitment Logic for EthioTrust.
+        'staff_data' contains validated fields from the serializer.
         """
-        # 1. Multi-tenant Verification (ከዚህ በፊት return የነበረው አሁን raise ሆኗል)
+        # 1. ዳታውን ከ staff_data እናውጣ
+        role = staff_data.get('staff_role')
+        requested_approve = staff_data.get('can_approve', False)
+
+        # 2. Multi-tenant Verification (Security Check)
         if target_user.ngo and target_user.ngo != admin_user.ngo:
             raise ComplianceError(
                 detail=f"ይህ ተጠቃሚ ቀድሞውኑ የ {target_user.ngo.ngo_name} አባል ነው።",
                 code="tenant_conflict"
             )
 
-        # 2. Update User Identity
+        # 3. የቢዝነስ ህግ ማስከበር (Single Source of Truth)
+        # Reviewer ካልሆነ በስተቀር የማጽደቅ ስልጣን (can_approve) አንሰጥም
+        final_approval_power = requested_approve if role == C.ROLES['REVIEWER'] else False
+
+        # 4. Update User Identity
         target_user.ngo = admin_user.ngo
         target_user.is_staff = True
         target_user.mfa_enabled = True  # Security Enforcement (SRS 5.1.1)
         target_user.save(update_fields=['ngo', 'is_staff', 'mfa_enabled'])
 
-        # 3. Role-Based Permission Enforcement
-        final_approval_power = can_approve if role == C.ROLES['REVIEWER'] else False
-
-        # 4. Create the NGOStaff linkage
+        # 5. Create the NGOStaff record
         staff = NGOStaff.objects.create(
             ngo=admin_user.ngo,
             user=target_user,
@@ -307,6 +314,8 @@ class StaffService:
             can_approve=final_approval_power,
             onboarded_by=admin_user
         )
+
+        return staff
 
         # 5. Professional Email Notification
         send_mail(

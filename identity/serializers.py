@@ -228,22 +228,17 @@ class NGOStaffSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
-        """
-        Uses StaffService to handle recruitment.
-        Service throws ComplianceError if user is already in another NGO.
-        """
         from .services import StaffService
+        
+        # ሎጂኩን እዚህ ጋር አንጻፈውም፣ ዳታውን ብቻ እናዘጋጃለን
         admin_user = self.context['request'].user
         target_user = validated_data.pop('user')
-        role = validated_data.get('staff_role')
         
-        
-        # አሁን ሰርቪሱ ስኬታማ ከሆነ 'staff' ኦብጀክቱን ይመልሳል፣ ካልሆነ Exception ይወረውራል
+        # ሁሉንም ዳታ (role እና can_approve ጨምሮ) ለሰርቪሱ እንሰጣለን
         return StaffService.add_staff(
             admin_user=admin_user, 
             target_user=target_user, 
-            role=role,
-            can_approve=can_approve
+            staff_data=validated_data # የ can_approve እና role እዚህ ውስጥ አሉ
         )
 
     @transaction.atomic
