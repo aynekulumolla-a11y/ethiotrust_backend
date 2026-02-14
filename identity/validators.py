@@ -1,5 +1,6 @@
 import re
 from django.core.exceptions import ValidationError
+from core.exceptions import IdentityError
 from django.utils.translation import gettext_lazy as _
 from core import constants as C
 
@@ -33,15 +34,15 @@ def validate_chapa_bank_account(value):
 
 def validate_fayda_id_format(value):
     """
-    Validates Fayda (National ID) prefix and length constraints.
+    Validates the 12-digit FIN (Fayda Identification Number) from the back of the card.
     """
-    if not str(value).upper().startswith('ET-'):
-        raise ValidationError(_("Fayda ID must start with 'ET-' prefix."))
-    
-    if len(value) > C.FIELD_LIMITS['ID_NUMBER']:
-        raise ValidationError(
-            _(f"Fayda ID cannot exceed {C.FIELD_LIMITS['ID_NUMBER']} characters.")
+    # 12 አሃዝ መሆኑን እና ቁጥር ብቻ መሆኑን መፈተሽ
+    if not re.fullmatch(r'\d{12}', value):
+        raise IdentityError(
+            detail="ትክክለኛ ያልሆነ የፋይዳ ቁጥር። እባክዎ በካርዱ ጀርባ ያለውን 12 አሃዝ ቁጥር ያስገቡ።",
+            code="invalid_fin_format"
         )
+    return value
 
 def validate_password_strength(value):
     """

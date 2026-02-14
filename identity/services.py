@@ -5,13 +5,14 @@ from django.core.cache import cache
 from datetime import timedelta
 from core import constants as C
 from .models import NGO, NGOStaff, User, Permission, UserPermission,NGOBlacklist, GlobalFaydaBlacklist
-from django.db import transaction
+from .integration.fayda import FaydaAPI
 from .utils import (
     log_identity_audit, 
     set_cached_verification_status, 
     check_fayda_circuit_breaker
 )
-
+import logging
+logger = logging.getLogger('identity_service')
 import random
 from django.core.mail import send_mail
 from django.conf import settings
@@ -91,47 +92,67 @@ class IdentityVerificationService:
 
     @staticmethod
     @transaction.atomic
-    def upgrade_to_level_2(user, fayda_id_data):
+    def upgrade_to_level_2(user, fayda_id):
         """
-        Circuit Breaker Protected Fayda Verification.
-        Updates user to verified status and synchronizes Legal Name.
+        SRS Section 3.4.2.1: Fayda Identity Linkage.
+        አሁን ከ FaydaAPI ጋር ተገናኝቶ መረጃን ያመጣል (Fayda Integration + Business Logic).
         """
+        
+        # 1. የ Circuit Breaker ሁኔታን መፈተሽ
         if not check_fayda_circuit_breaker():
             log_identity_audit(user, "VERIFICATION_FAILED", "Fayda API Circuit OPEN.")
             raise ServiceUnavailableError(
                 detail="የፋይዳ ማረጋገጫ አገልግሎት ለጊዜው ስላልተገኘ እባክዎ ቆይተው ይሞክሩ።",
                 code="fayda_service_unavailable"
-                )
+            )
 
-        # Legal Name Consistency Check
-        if not IdentityVerificationService._is_name_compatible(user.full_name, fayda_id_data['full_name']):
+        # 2. የፋይዳ ኢንቴግሬሽንን መጥራት (Calling FaydaAPI)
+        fayda_api = FaydaAPI()
+        fayda_data = fayda_api.verify_identity(fayda_id)
+
+        if not fayda_data:
+            # APIው ካልመለሰ የውድቀት ብዛትን (Failure Count) እንጨምራለን
+            fail_count = cache.get("fayda_failure_count", 0) + 1
+            cache.set("fayda_failure_count", fail_count, timeout=C.RESILIENCE['RETRY_DELAY_SEC'])
+            
+            raise IdentityError(
+                detail="የፋይዳ መረጃ አልተገኘም ወይም ሲስተሙ ምላሽ አልሰጠም።",
+                code="fayda_verification_failed"
+            )
+
+        # 3. Legal Name Consistency Check (አንተ የጻፍከው ሎጂክ)
+        # በፋይዳ የመጣው ስም (fayda_data['full_name']) እና ዩዘሩ የሰጠው ስም መመሳሰል አለባቸው
+        if not IdentityVerificationService._is_name_compatible(user.full_name, fayda_data['full_name']):
+             log_identity_audit(user, "VERIFICATION_FAILED", "Legal name mismatch.")
              raise IdentityError(
                  detail="በመታወቂያዎ ላይ ያለው ስም በሲስተሙ ካለው ስም ጋር አይዛመድም።",
                  code="legal_name_mismatch"
              )
 
         try:
+            # 4. መረጃውን በዳታቤዝ ውስጥ ማዘመን (Update User)
             user.fayda_status = True
             user.trust_level = C.TRUST_LEVELS['VERIFIED']
-            # UPDATE: Sync official legal name for financial compliance
-            user.full_name = fayda_id_data['full_name'] 
+            user.full_name = fayda_data['full_name'] # የፋይዳውን ኦፊሴላዊ ስም እንወስዳለን
             user.save(update_fields=['fayda_status', 'trust_level', 'full_name'])
 
+            # 5. ካች ማጽዳትና ማረጋገጫውን መመዝገብ
             set_cached_verification_status(user.user_id, "VERIFIED")
-            cache.delete("fayda_failure_count")
+            cache.delete("fayda_failure_count") # ሲሳካ የውድቀት ቆጣሪውን ዜሮ እናደርጋለን
 
             log_identity_audit(user, "TRUST_UPGRADE", f"Verified via Fayda. Legal Name Synced: {user.full_name}")
             return user, "Success"
 
         except Exception as e:
-            fail_count = cache.get("fayda_failure_count", 0) + 1
-            cache.set("fayda_failure_count", fail_count, timeout=C.RESILIENCE['RETRY_DELAY_SEC'])
-            raise IdentityError(detail=f"የማረጋገጫ ሂደት ስህተት ገጥሟል፦ {str(e)}")
+            logger.error(f"Internal Database Error during Fayda upgrade: {str(e)}")
+            raise IdentityError(detail="መረጃውን ለማዘመን ስህተት ገጥሟል።")
 
     @staticmethod
     def _is_name_compatible(current_name, legal_name):
+        """
+        መጀመሪያ የሰጠው ስም በፋይዳ ላይ ካለው ስም ጋር ቢያንስ የመጀመሪያ 3 ፊደላት መመሳሰላቸውን ያያል።
+        """
         return legal_name.lower().startswith(current_name.lower()[:3])
-
 class SocialAuthService:
     """Handles Chapter 2.1: Password-less Social Authentication with Conflict Resolution."""
     
