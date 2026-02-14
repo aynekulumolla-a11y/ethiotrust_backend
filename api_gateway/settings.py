@@ -11,6 +11,8 @@ https://docs.djangoproject.com/en/5.0/ref/settings/
 """
 
 from pathlib import Path
+from datetime import timedelta
+
 import os
 from decouple import config
 
@@ -146,3 +148,16 @@ MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AUTH_USER_MODEL = 'identity.User'
+# --- FAYDA API SETTINGS ---
+# በ .env ላይ የጻፍናቸውን መረጃዎች እዚህ ጋር እናገናኛለን
+FAYDA_BASE_URL = config('FAYDA_BASE_URL', default='https://api.fayda.gov.et/v1')
+FAYDA_API_KEY = config('FAYDA_API_KEY', default='')
+
+# --- JWT SETTINGS (ለ Identity ሞጁል አስፈላጊ ነው) ---
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
+    'ALGORITHM': 'HS256',
+    'AUTH_HEADER_TYPES': ('Bearer',),
+}
