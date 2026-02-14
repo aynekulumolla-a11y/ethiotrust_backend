@@ -47,9 +47,8 @@ class IsIdentityClean(permissions.BasePermission):
 
         # 2. Global Ban Check (በ ReputationService የመጣ እገዳ)
         fayda_val = getattr(user, 'fayda_id_hash', None)
-        if user.fayda_status:
-            fayda_val = getattr(user, 'fayda_id_hash', None)
-            if fayda_val and GlobalFaydaBlacklist.objects.filter(fayda_id_hash=fayda_val).exists():
+        if user.fayda_status and fayda_val:
+            if GlobalFaydaBlacklist.objects.filter(fayda_id_hash=fayda_val).exists():
                 raise IdentityError(
                     detail="ይህ የፋይዳ መታወቂያ በሲስተሙ ውስጥ በቋሚነት ታግዷል።",
                     code="global_fayda_ban"
