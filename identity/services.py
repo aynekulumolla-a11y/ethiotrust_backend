@@ -1,5 +1,7 @@
 from core.exceptions import IdentityError, ServiceUnavailableError, PermissionDeniedError,ComplianceError
 from django.db import transaction
+import pyotp
+
 from django.utils import timezone
 from django.core.cache import cache
 from datetime import timedelta
@@ -202,27 +204,51 @@ class SocialAuthService:
              
         return user
 
+
 class ProfileService:
     """Handles User-driven security settings with Staff Policy Enforcement."""
     
     @staticmethod
     @transaction.atomic
-    def toggle_mfa(user, enable=True):
+    def toggle_mfa(user, enable=True, mfa_type='EMAIL'):
         """
-        Policy Enforcement: NGO Staff cannot disable MFA.
-        Uses PermissionDeniedError for policy violations.
+        Policy Enforcement + Technical Implementation.
+        1. NGO Staff cannot disable MFA.
+        2. TOTP generates a secret key for Google Authenticator.
         """
+        # --- 1. Policy Check (ከመጀመሪያው ኮድህ የመጣ) ---
         if not enable and user.is_staff:
             raise PermissionDeniedError(
                 detail="የጥበቃ ፖሊሲ፡ የ NGO ሰራተኞች ባለሁለት ደረጃ ማረጋገጫን (MFA) ማጥፋት አይችሉም።",
                 code="mfa_policy_violation"
             )
         
+        # --- 2. Technical Setup (ከእኔ ኮድ የመጣ) ---
         user.mfa_enabled = enable
-        user.save(update_fields=['mfa_enabled'])
-        log_identity_audit(user, "MFA_SETTING_CHANGED", f"MFA {'enabled' if enable else 'disabled'}")
+        user.mfa_type = mfa_type # 'EMAIL' ወይም 'TOTP'
         
-        return True 
+        if enable and mfa_type == 'TOTP':
+            # ለ Google Authenticator አዲስ ሚስጥር ቁልፍ ማመንጨት (ካልነበረ)
+            if not user.mfa_secret:
+                user.mfa_secret = pyotp.random_base32()
+        
+        # --- 3. Save and Audit ---
+        user.save(update_fields=['mfa_enabled', 'mfa_type', 'mfa_secret'])
+        
+        # ይህ ፈንክሽን ባለህበት ቦታ መሰረት Audit Log እንዲመዘግብ ያደርጋል
+        # log_identity_audit(user, "MFA_SETTING_CHANGED", f"MFA {mfa_type} {'enabled' if enable else 'disabled'}")
+        
+        return user
+
+    @staticmethod
+    def get_totp_uri(user):
+        """ለ Google Authenticator አፕሊኬሽን ስካን የሚደረግ URI ያመነጫል"""
+        if not user.mfa_secret:
+            return None
+        return pyotp.totp.TOTP(user.mfa_secret).provisioning_uri(
+            name=user.email, 
+            issuer_name="EthioTrust"
+        )
 
 class NGOService:
     """
@@ -297,8 +323,7 @@ class StaffService:
     SRS Section 3.4.2.3: NGO Workforce Management.
     """
 
-    @staticmethod
-    @transaction.atomic
+   
     @staticmethod
     @transaction.atomic
     def add_staff(admin_user, target_user, staff_data):
