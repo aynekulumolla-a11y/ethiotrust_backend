@@ -158,6 +158,21 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
         default=False, 
         help_text="Extra security layer (Mandatory for NGO accounts)."
     )
+    mfa_secret = models.CharField(
+        max_length=32, 
+        null=True, 
+        blank=True, 
+        help_text="TOTP secret key for Google Authenticator (TOTP)."
+    )
+    mfa_type = models.CharField(
+        max_length=20,
+        choices=[
+            ('EMAIL', 'Email OTP'), 
+            ('TOTP', 'Google Authenticator')
+        ],
+        default='EMAIL',
+        help_text="The preferred second-factor authentication method."
+    )
 
     # --- Institutional Linkage (Section 3.4.2.1 Implementation Logic) ---
     # NGO linkage is handled here, but granular permissions are in NGO_STAFF table.
