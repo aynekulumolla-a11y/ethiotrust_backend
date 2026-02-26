@@ -239,6 +239,25 @@ class ProfileService:
         # log_identity_audit(user, "MFA_SETTING_CHANGED", f"MFA {mfa_type} {'enabled' if enable else 'disabled'}")
         
         return user
+    @staticmethod
+    def verify_mfa_code(user, code):
+        """
+        MFA ኮድ ትክክል መሆኑን ያረጋግጣል።
+        """
+        
+        from django.core.cache import cache
+
+        if user.mfa_type == 'TOTP':
+            # ለ Google Authenticator (ከስልኩ የሚመጣው 6 ቁጥር)
+            totp = pyotp.totp.TOTP(user.mfa_secret)
+            return totp.verify(code)
+            
+        elif user.mfa_type == 'EMAIL':
+            # ለ Email (ከ Cache ውስጥ)
+            cached_otp = cache.get(f"email_otp_{user.email}")
+            return str(cached_otp) == str(code)
+            
+        return False
 
     @staticmethod
     def get_totp_uri(user):
