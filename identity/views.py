@@ -146,11 +146,30 @@ class AuthViewSet(viewsets.GenericViewSet):
 
     @action(detail=False, methods=['post'], url_path='toggle-mfa')
     def toggle_mfa(self, request):
-        """10. Toggle MFA - ከ ProfileService.toggle_mfa ጋር የተጣጣመ"""
+        """
+        MFA ማብሪያና ማጥፊያ Endpoint.
+        mfa_type: 'EMAIL' ወይም 'TOTP' (Google Authenticator) መሆን ይችላል።
+        """
         enable = request.data.get('enable', True)
-        ProfileService.toggle_mfa(request.user, enable=enable)
-        return Response({"message": f"MFA {'በርቷል' if enable else 'ጠፍቷል'}"})
+        mfa_type = request.data.get('mfa_type', 'EMAIL') # ካልተመረጠ EMAIL ይሆናል
+        
+        # 1. ሰርቪሱን ጠርተን MFA እናስጀምራለን
+        user = ProfileService.toggle_mfa(request.user, enable=enable, mfa_type=mfa_type)
+        
+        response_data = {
+            "status": "success",
+            "message": f"MFA በ{mfa_type} መንገድ {'በርቷል' if enable else 'ጠፍቷል'}",
+            "mfa_enabled": user.mfa_enabled,
+            "mfa_type": user.mfa_type
+        }
 
+        # 2. TOTP (Google Authenticator) ከሆነ ሚስጥራዊ ቁልፎቹን መመለስ አለብን
+        if enable and mfa_type == 'TOTP':
+            response_data["mfa_secret"] = user.mfa_secret
+            response_data["otp_uri"] = ProfileService.get_totp_uri(user)
+            # ማሳሰቢያ፡ OTP URI ለ Frontend QR Code ለመስራት ይጠቅማል
+            
+        return Response(response_data)
     @action(detail=False, methods=['post'])
     def logout(self, request):
         """11. Logout - Blacklist Refresh Token"""
