@@ -20,14 +20,26 @@ class AuthViewSet(viewsets.GenericViewSet):
     serializer_class = UserSerializer
 
     def get_permissions(self):
-        # AllowAny ለሆኑ ተግባራት (ያለ Token የሚሰሩ)
-        if self.action in ['register', 'social_auth', 'verify_email_otp', 'forgot_password', 'reset_password']:
+        # 1. ያለ Token (ያለ መግቢያ) እንዲሰሩ የሚፈቀድላቸው ተግባራት
+        # 'login' እና 'verify_mfa' የግድ እዚህ መካተት አለባቸው!
+        allow_any_actions = [
+            'register', 
+            'social_auth', 
+            'verify_email_otp', 
+            'forgot_password', 
+            'reset_password',
+            'login',      # <--- ይሄ ነው Loginን የሚያስገባው
+            'verify_mfa'   # <--- ይሄ ነው MFA ማረጋገጫን የሚያስገባው
+        ]
+        
+        if self.action in allow_any_actions:
             return [permissions.AllowAny()]
         
-        # ለፋይዳ ማረጋገጫ ብቻ Circuit Breaker እንጠቀማለን
+        # 2. ለፋይዳ ማረጋገጫ ብቻ Circuit Breaker
         if self.action == 'upgrade_to_fayda':
             return [permissions.IsAuthenticated(), FaydaCircuitBreaker()]
             
+        # 3. ለሌሎች (እንደ toggle-mfa, manage_profile ላሉ) Token የግድ ነው
         return [permissions.IsAuthenticated(), IsIdentityClean()]
 
     # --- 1. Registration & Verification ---
@@ -79,6 +91,58 @@ class AuthViewSet(viewsets.GenericViewSet):
             return Response({"error": str(e)}, status=401)
 
     # --- 2. Identity & Profile ---
+    @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny])
+    def login(self, request):
+        """12. Login - MFA ቼክ የሚያደርግ ሪል ሎጂክ"""
+        phone_number = request.data.get('phone_number')
+        password = request.data.get('password')
+        
+        from django.contrib.auth import authenticate
+        user = authenticate(phone_number=phone_number, password=password)
+
+        if not user:
+            return Response({"error": "የተሳሳተ ስልክ ቁጥር ወይም የይለፍ ቃል"}, status=401)
+
+        # MFA የበራ ከሆነ ቶክን አንሰጥም
+        if user.mfa_enabled:
+            # ኢሜል ከሆነ ኮድ እንልካለን
+            if user.mfa_type == 'EMAIL':
+                IdentityVerificationService.send_otp_email(user)
+            
+            return Response({
+                "mfa_required": True,
+                "mfa_type": user.mfa_type,
+                "email": user.email if user.mfa_type == 'EMAIL' else None,
+                "message": "እባክዎ ባለሁለት ደረጃ ማረጋገጫ ኮድዎን ያስገቡ።"
+            }, status=200)
+
+        # MFA ከሌለ በቀጥታ Token እንሰጣለን
+        refresh = RefreshToken.for_user(user)
+        return Response({
+            "user": UserSerializer(user).data,
+            "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)}
+        })
+    @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny], url_path='verify-mfa')
+    def verify_mfa(self, request):
+        """13. Verify MFA Code - ኮዱ ትክክል ከሆነ Token ይሰጣል"""
+        phone_number = request.data.get('phone_number') # ተጠቃሚውን ለመለየት
+        code = request.data.get('code')
+        
+        user = User.objects.filter(phone_number=phone_number).first()
+        if not user:
+            return Response({"error": "ተጠቃሚው አልተገኘም"}, status=404)
+
+        # ProfileService ላይ የሰራነውን verify_mfa_code እንጠራለን
+        is_valid = ProfileService.verify_mfa_code(user, code)
+        
+        if is_valid:
+            refresh = RefreshToken.for_user(user)
+            return Response({
+                "user": UserSerializer(user).data,
+                "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)}
+            })
+        
+        return Response({"error": "የተሳሳተ የማረጋገጫ ኮድ"}, status=400)
     @action(detail=False, methods=['get', 'patch'], url_path='me')
     def manage_profile(self, request):
         """4 & 5. My Status (GET) & Update Profile (PATCH)"""
