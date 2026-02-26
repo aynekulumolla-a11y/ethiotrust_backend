@@ -33,15 +33,22 @@ ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='127.0.0.1,localhost').split(','
 # Application definition
 
 INSTALLED_APPS = [
+    # Django Built-in Apps
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+
+    # Third-Party Apps
     'rest_framework',
-    'rest_framework.authtoken',
+    'rest_framework_simplejwt',
+    'rest_framework_simplejwt.token_blacklist',
+    
     'corsheaders',
+
+    # Local Apps (የአንተ ሞጁሎች)
     'core.apps.CoreConfig',
     'identity.apps.IdentityConfig',
     'campaigns',
@@ -102,6 +109,15 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle'
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '30/day',      # ላልገቡ ተጠቃሚዎች
+        'user': '1000/day',    # ለገቡ ተጠቃሚዎች
+        'burst': '10/minute',  # ለፈጣን ሙከራዎች መከላከያ
+    }
 }
 
 
@@ -158,6 +174,20 @@ SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
     'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True, # ይህንን True አድርገው
     'ALGORITHM': 'HS256',
     'AUTH_HEADER_TYPES': ('Bearer',),
+    'USER_ID_FIELD': 'user_id',  # ይህንን ጨምር! ምክንያቱም ሞዴልህ ላይ user_id ስላልከው
+    'USER_ID_CLAIM': 'user_id',
+}
+
+EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+DEFAULT_FROM_EMAIL = 'noreply@ethiotrust.org'
+
+# --- 5. CACHING (ለ OTP እና ለ Fayda Circuit Breaker አስፈላጊ ነው) ---
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'unique-snowflake',
+    }
 }

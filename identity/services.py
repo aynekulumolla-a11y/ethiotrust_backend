@@ -376,6 +376,41 @@ class StaffService:
             log_identity_audit(admin_user, "STAFF_DEACTIVATION", f"Access revoked for {user.full_name}")
         
         return True
+    @staticmethod
+    @transaction.atomic
+    def demote_to_normal_user(admin_user, staff_instance):
+        """
+        ሰራተኛውን ከድርጅቱ ሙሉ በሙሉ ነጥሎ ወደ ተራ ተጠቃሚ (Normal User) የመመለስ ሎጂክ።
+        ይህ የሚጠራው በ NGOStaffViewSet perform_destroy() ላይ ነው።
+        """
+        # 1. Security Check: የሌላን NGO ሰራተኛ መንካት አይቻልም
+        if admin_user.ngo != staff_instance.ngo:
+            raise PermissionDeniedError(
+                detail="የሌላ NGO ሰራተኛን ስልጣን ማንሳት አይችሉም።",
+                code="tenant_access_denied"
+            )
+
+        target_user = staff_instance.user
+        
+        # 2. ስልጣን ማንሳት (Strip NGO privileges)
+        target_user.is_staff = False
+        target_user.ngo = None  # ከNGOው ጋር ያለውን ህጋዊ ትስስር ማቋረጥ
+        # MFA እንዲጠፋ አንፈልግም (ለደህንነት ሲባል ቢቆይ ይመረጣል)
+        target_user.save(update_fields=['is_staff', 'ngo'])
+
+        # 3. ልዩ የPBAC ስልጣኖች ካሉት እነሱንም ማጽዳት (Identity Clean-up)
+        # በ UserPermission ሰንጠረዥ ላይ ያሉትን የዚህን ተጠቃሚ ፈቃዶች እናጠፋለን
+        from .models import UserPermission
+        UserPermission.objects.filter(user=target_user).delete()
+
+        # 4. ኦዲት መዝገብ (Compliance Audit)
+        log_identity_audit(
+            admin_user, 
+            "STAFF_REMOVAL", 
+            f"User {target_user.full_name} was removed from {admin_user.ngo.ngo_name} and reverted to Normal User."
+        )
+        
+        return True
 
 class PermissionService:
     """
@@ -466,7 +501,6 @@ class ComplianceService:
             
         return lock_count
 
-from core.exceptions import PermissionDeniedError, ComplianceError, IdentityError
 
 class GovernanceService:
     @staticmethod

@@ -1,6 +1,8 @@
 from rest_framework import serializers
 from django.utils import timezone
 from .models import NGO, NGOStaff, Permission, UserPermission
+from .services import IdentityVerificationService
+
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from campaigns.models import CampaignCategory
@@ -161,7 +163,6 @@ class UserSerializer(serializers.ModelSerializer):
         Refactored: Uses IdentityVerificationService for registration.
         This triggers automated Email OTP and Trust Level setup.
         """
-        from .services import IdentityVerificationService
         
         # password_confirm ለ User model ስለማያስፈልግ እናስወግዳለን
         validated_data.pop('password_confirm', None)
