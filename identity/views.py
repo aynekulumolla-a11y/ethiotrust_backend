@@ -211,29 +211,48 @@ class AuthViewSet(viewsets.GenericViewSet):
     @action(detail=False, methods=['post'], url_path='toggle-mfa')
     def toggle_mfa(self, request):
         """
-        MFA ማብሪያና ማጥፊያ Endpoint.
-        mfa_type: 'EMAIL' ወይም 'TOTP' (Google Authenticator) መሆን ይችላል።
+        ደረጃ 1፡ MFA Setup ማስጀመሪያ (Initiate)
+        mfa_enabledን ገና True አያደርገውም፤ ነገር ግን ኮድ ይልካል ወይም Secret ያዘጋጃል።
         """
         enable = request.data.get('enable', True)
-        mfa_type = request.data.get('mfa_type', 'EMAIL') # ካልተመረጠ EMAIL ይሆናል
+        mfa_type = request.data.get('mfa_type', 'EMAIL')
         
-        # 1. ሰርቪሱን ጠርተን MFA እናስጀምራለን
+        # 1. ሰርቪሱን ጠርተን ዝግጅቱን እናስጀምራለን
         user = ProfileService.toggle_mfa(request.user, enable=enable, mfa_type=mfa_type)
         
-        response_data = {
-            "status": "success",
-            "message": f"MFA በ{mfa_type} መንገድ {'በርቷል' if enable else 'ጠፍቷል'}",
-            "mfa_enabled": user.mfa_enabled,
-            "mfa_type": user.mfa_type
-        }
-
-        # 2. TOTP (Google Authenticator) ከሆነ ሚስጥራዊ ቁልፎቹን መመለስ አለብን
-        if enable and mfa_type == 'TOTP':
-            response_data["mfa_secret"] = user.mfa_secret
-            response_data["otp_uri"] = ProfileService.get_totp_uri(user)
-            # ማሳሰቢያ፡ OTP URI ለ Frontend QR Code ለመስራት ይጠቅማል
+        if enable:
+            response_data = {
+                "status": "pending",
+                "message": f"የ{mfa_type} MFA ዝግጅት ተጀምሯል። እባክዎ በ /confirm-mfa-setup/ በኩል ያረጋግጡ።",
+                "mfa_type": user.mfa_type
+            }
+            # TOTP ከሆነ QR code ለመስራት URI-ውን እንልካለን
+            if mfa_type == 'TOTP':
+                response_data["mfa_secret"] = user.mfa_secret
+                response_data["otp_uri"] = ProfileService.get_totp_uri(user)
             
-        return Response(response_data)
+            return Response(response_data)
+        
+        # MFAን ለማጥፋት ከሆነ ወዲያውኑ ይሠራል
+        return Response({"status": "success", "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"})
+
+    @action(detail=False, methods=['post'], url_path='confirm-mfa-setup')
+    def confirm_mfa_setup(self, request):
+        """
+        ደረጃ 2፡ ኮዱን አረጋግጦ MFAን በይፋ ማብሪያ (Confirm)
+        ተጠቃሚው ኮዱን ሲልክ ብቻ 'mfa_enabled' ወደ True ይቀየራል።
+        """
+        code = request.data.get('code')
+        if not code:
+            return Response({"error": "የማረጋገጫ ኮድ ያስፈልጋል።"}, status=status.HTTP_400_BAD_REQUEST)
+            
+        # ሰርቪሱ ኮዱን አረጋግጦ በይፋ ያበራዋል
+        success, message = ProfileService.confirm_and_enable_mfa(request.user, code)
+        
+        if success:
+            return Response({"status": "success", "message": message}, status=status.HTTP_200_OK)
+        
+        return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)
     @action(detail=False, methods=['post'])
     def logout(self, request):
         """11. Logout - Blacklist Refresh Token"""

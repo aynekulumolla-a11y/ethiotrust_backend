@@ -212,58 +212,88 @@ class ProfileService:
     @transaction.atomic
     def toggle_mfa(user, enable=True, mfa_type='EMAIL'):
         """
-        Policy Enforcement + Technical Implementation.
-        1. NGO Staff cannot disable MFA.
-        2. TOTP generates a secret key for Google Authenticator.
+        Policy Enforcement + Improved Setup Flow.
+        MFAን ለማጥፋት (disable) ወዲያውኑ ይሰራል፣ 
+        ለማብራት (enable) ግን 'Pending' ሁኔታ ላይ ያስቀምጠዋል።
         """
-        # --- 1. Policy Check (ከመጀመሪያው ኮድህ የመጣ) ---
+        # --- 1. Policy Check: NGO ሰራተኛ ማጥፋት አይችልም ---
         if not enable and user.is_staff:
             raise PermissionDeniedError(
                 detail="የጥበቃ ፖሊሲ፡ የ NGO ሰራተኞች ባለሁለት ደረጃ ማረጋገጫን (MFA) ማጥፋት አይችሉም።",
                 code="mfa_policy_violation"
             )
-        
-        # --- 2. Technical Setup (ከእኔ ኮድ የመጣ) ---
-        user.mfa_enabled = enable
-        user.mfa_type = mfa_type # 'EMAIL' ወይም 'TOTP'
-        
-        if enable and mfa_type == 'TOTP':
-            # ለ Google Authenticator አዲስ ሚስጥር ቁልፍ ማመንጨት (ካልነበረ)
-            if not user.mfa_secret:
-                user.mfa_secret = pyotp.random_base32()
-        
-        # --- 3. Save and Audit ---
-        user.save(update_fields=['mfa_enabled', 'mfa_type', 'mfa_secret'])
-        
-        # ይህ ፈንክሽን ባለህበት ቦታ መሰረት Audit Log እንዲመዘግብ ያደርጋል
-        # log_identity_audit(user, "MFA_SETTING_CHANGED", f"MFA {mfa_type} {'enabled' if enable else 'disabled'}")
-        
-        return user
+
+        if enable:
+            # --- 2. Setup Mode (ገና Enable አናደርገውም) ---
+            user.mfa_type = mfa_type
+            
+            if mfa_type == 'TOTP':
+                # Secret ከሌለው ያመነጫል (ለ Google Authenticator)
+                if not user.mfa_secret:
+                    user.mfa_secret = pyotp.random_base32()
+            
+            elif mfa_type == 'EMAIL':
+                # ይሄ ነው ቁልፉ! ኮዱን ቀድሞ ይልካል (ኢሜሉ መስራቱን ለማረጋገጥ)
+                from .services import IdentityVerificationService
+                IdentityVerificationService.send_otp_email(user)
+            
+            # ማሳሰቢያ፡ mfa_enabled ገና False ነው! ተጠቃሚው ኮድ እስኪያረጋግጥ ይጠበቃል።
+            user.save(update_fields=['mfa_type', 'mfa_secret'])
+            return user # ተጠቃሚው 'Pending' መሆኑን ቪውሴቱ ያውቃል
+            
+        else:
+            # --- 3. Disable Mode (ማጥፋት) ---
+            user.mfa_enabled = False
+            user.save(update_fields=['mfa_enabled'])
+            return user
     @staticmethod
     def verify_mfa_code(user, code):
         """
         MFA ኮድ ትክክል መሆኑን ያረጋግጣል።
+        ይህ ፈንክሽን በሁለት ቦታ ያገለግላል፦
+        1. ለመጀመሪያ ጊዜ MFA Setup ሲደረግ ለማረጋገጥ።
+        2. ዘወትር Login ሲደረግ Token ለመስጠት።
         """
-        
-        from django.core.cache import cache
+        if not code:
+            return False
 
         if user.mfa_type == 'TOTP':
             # ለ Google Authenticator (ከስልኩ የሚመጣው 6 ቁጥር)
+            # ሚስጥራዊ ቁልፉን (Secret) ተጠቅሞ አሁኑኑ መሆን ያለበትን ቁጥር ያሰላል
             totp = pyotp.totp.TOTP(user.mfa_secret)
             return totp.verify(code)
             
         elif user.mfa_type == 'EMAIL':
-            # ለ Email (ከ Cache ውስጥ)
+            # ለ Email (ከ Cache ውስጥ ፈልጎ ያነጻጽራል)
             cached_otp = cache.get(f"email_otp_{user.email}")
             return str(cached_otp) == str(code)
             
         return False
 
     @staticmethod
+    @transaction.atomic
+    def confirm_and_enable_mfa(user, code):
+        """
+        አንተ የፈለግከው ዋናው ሎጂክ፡
+        የቀረበው ኮድ ትክክል ከሆነ ብቻ MFAን በይፋ 'True' ያደርጋል።
+        """
+        # 1. መጀመሪያ ኮዱን ቼክ እናደርጋለን
+        is_valid = ProfileService.verify_mfa_code(user, code)
+        
+        if is_valid:
+            # 2. ኮዱ ልክ ከሆነ ብቻ እዚህ ጋር እናበራዋለን!
+            user.mfa_enabled = True 
+            user.save(update_fields=['mfa_enabled'])
+            return True, "MFA በትክክል በርቷል።"
+        
+        return False, "የተሳሳተ ኮድ፣ እባክዎ እንደገና ይሞክሩ።"
+
+    @staticmethod
     def get_totp_uri(user):
         """ለ Google Authenticator አፕሊኬሽን ስካን የሚደረግ URI ያመነጫል"""
         if not user.mfa_secret:
             return None
+        # ይህ URI ለ Frontend ተልኮ ወደ QR Code ይቀየራል
         return pyotp.totp.TOTP(user.mfa_secret).provisioning_uri(
             name=user.email, 
             issuer_name="EthioTrust"
