@@ -1,3 +1,4 @@
+from core.exceptions import IdentityError, ServiceUnavailableError, PermissionDeniedError,ComplianceError
 from rest_framework import viewsets, status, permissions, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -208,43 +209,50 @@ class AuthViewSet(viewsets.GenericViewSet):
         update_session_auth_hash(request, user)
         return Response({"message": "የይለፍ ቃልዎ ተቀይሯል።"})
 
+    
     @action(detail=False, methods=['post'], url_path='toggle-mfa')
     def toggle_mfa(self, request):
         """
-        ደረጃ 1፡ MFA Setup ማስጀመሪያ (Initiate)
-        አሁን 'old_code'ን በመቀበል ደህንነቱ የተጠበቀ እንዲሆን ተደርጓል።
+        MFA Setup ማስጀመሪያ። 
+        1. ለመጀመሪያ ጊዜ ማብራት (በሪጅስትሬሽን ኢሜል)
+        2. መቀየር/ማጥፋት (ባለው MFA)
         """
         enable = request.data.get('enable', True)
         mfa_type = request.data.get('mfa_type', 'EMAIL')
-        # ተጠቃሚው ያለውን MFA ለማረጋገጥ የሚልከው ኮድ
-        old_code = request.data.get('old_code') 
+        verification_code = request.data.get('verification_code') or request.data.get('old_code')
         
         try:
-            # 1. ሰርቪሱን ስንጠራ 'old_code'ን አብረን እንልካለን
             user = ProfileService.toggle_mfa(
                 request.user, 
                 enable=enable, 
                 mfa_type=mfa_type, 
-                old_code=old_code
+                verification_code=verification_code
             )
             
             if enable:
                 response_data = {
                     "status": "pending",
-                    "message": f"የ{mfa_type} MFA ዝግጅት ተጀምሯል። እባክዎ በ /confirm-mfa-setup/ በኩል ያረጋግጡ።",
+                    "message": f"የ{mfa_type} MFA ዝግጅት ተጀምሯል። እባክዎ አዲሱን ኮድ በ /confirm-mfa-setup/ ያረጋግጡ።",
                     "mfa_type": user.mfa_type
                 }
                 if mfa_type == 'TOTP':
-                    response_data["mfa_secret"] = user.mfa_secret
                     response_data["otp_uri"] = ProfileService.get_totp_uri(user)
-                
+                    response_data["mfa_secret"] = user.mfa_secret
                 return Response(response_data)
             
             return Response({"status": "success", "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"})
 
+        # እዚህ ጋር ነው መስተካከል ያለበት፡ IdentityError-ን እንይዛለን
+        except IdentityError as e:
+            return Response({
+                "status": "verification_required" if e.code == "verification_required" else "error",
+                "error": str(e.detail),
+                "code": e.code
+            }, status=e.status_code)
+            
         except Exception as e:
-            # ሰርቪሱ ላይ ኮዱ የተሳሳተ ከሆነ ወይም ካልተላከ የሚመጣውን ስህተት ለመያዝ
-            return Response({"error": str(e)}, status=status.HTTP_403_FORBIDDEN)
+            # ለዲባጊንግ እንዲመችህ ስህተቱን ሎግ ማድረግ ትችላለህ
+            return Response({"error": "የማይታወቅ ስህተት ገጥሟል።"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     @action(detail=False, methods=['post'], url_path='confirm-mfa-setup')
     def confirm_mfa_setup(self, request):
         """
@@ -271,7 +279,7 @@ class AuthViewSet(viewsets.GenericViewSet):
             return Response({"message": "በሰላም ወጥተዋል።"}, status=205)
         except: return Response({"error": "Invalid Token"}, status=400)
 
-    # 12ኛው Login በ SimpleJWT (urls.py) ይስተናገዳል።
+   
 class NGOStaffViewSet(viewsets.ModelViewSet):
     """
     IAM Module: NGO Workforce & Governance (SRS 3.4.2.3).
