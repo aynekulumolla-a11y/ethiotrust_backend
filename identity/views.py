@@ -212,30 +212,39 @@ class AuthViewSet(viewsets.GenericViewSet):
     def toggle_mfa(self, request):
         """
         ደረጃ 1፡ MFA Setup ማስጀመሪያ (Initiate)
-        mfa_enabledን ገና True አያደርገውም፤ ነገር ግን ኮድ ይልካል ወይም Secret ያዘጋጃል።
+        አሁን 'old_code'ን በመቀበል ደህንነቱ የተጠበቀ እንዲሆን ተደርጓል።
         """
         enable = request.data.get('enable', True)
         mfa_type = request.data.get('mfa_type', 'EMAIL')
+        # ተጠቃሚው ያለውን MFA ለማረጋገጥ የሚልከው ኮድ
+        old_code = request.data.get('old_code') 
         
-        # 1. ሰርቪሱን ጠርተን ዝግጅቱን እናስጀምራለን
-        user = ProfileService.toggle_mfa(request.user, enable=enable, mfa_type=mfa_type)
-        
-        if enable:
-            response_data = {
-                "status": "pending",
-                "message": f"የ{mfa_type} MFA ዝግጅት ተጀምሯል። እባክዎ በ /confirm-mfa-setup/ በኩል ያረጋግጡ።",
-                "mfa_type": user.mfa_type
-            }
-            # TOTP ከሆነ QR code ለመስራት URI-ውን እንልካለን
-            if mfa_type == 'TOTP':
-                response_data["mfa_secret"] = user.mfa_secret
-                response_data["otp_uri"] = ProfileService.get_totp_uri(user)
+        try:
+            # 1. ሰርቪሱን ስንጠራ 'old_code'ን አብረን እንልካለን
+            user = ProfileService.toggle_mfa(
+                request.user, 
+                enable=enable, 
+                mfa_type=mfa_type, 
+                old_code=old_code
+            )
             
-            return Response(response_data)
-        
-        # MFAን ለማጥፋት ከሆነ ወዲያውኑ ይሠራል
-        return Response({"status": "success", "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"})
+            if enable:
+                response_data = {
+                    "status": "pending",
+                    "message": f"የ{mfa_type} MFA ዝግጅት ተጀምሯል። እባክዎ በ /confirm-mfa-setup/ በኩል ያረጋግጡ።",
+                    "mfa_type": user.mfa_type
+                }
+                if mfa_type == 'TOTP':
+                    response_data["mfa_secret"] = user.mfa_secret
+                    response_data["otp_uri"] = ProfileService.get_totp_uri(user)
+                
+                return Response(response_data)
+            
+            return Response({"status": "success", "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"})
 
+        except Exception as e:
+            # ሰርቪሱ ላይ ኮዱ የተሳሳተ ከሆነ ወይም ካልተላከ የሚመጣውን ስህተት ለመያዝ
+            return Response({"error": str(e)}, status=status.HTTP_403_FORBIDDEN)
     @action(detail=False, methods=['post'], url_path='confirm-mfa-setup')
     def confirm_mfa_setup(self, request):
         """

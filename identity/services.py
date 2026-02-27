@@ -210,11 +210,10 @@ class ProfileService:
     
     @staticmethod
     @transaction.atomic
-    def toggle_mfa(user, enable=True, mfa_type='EMAIL'):
+    def toggle_mfa(user, enable=True, mfa_type='EMAIL', old_code=None):
         """
-        Policy Enforcement + Improved Setup Flow.
-        MFAን ለማጥፋት (disable) ወዲያውኑ ይሰራል፣ 
-        ለማብራት (enable) ግን 'Pending' ሁኔታ ላይ ያስቀምጠዋል።
+        አዲስ MFA ለማብራት፣ ለመቀየር ወይም ለማጥፋት የሚያገለግል ሎጂክ።
+        MFA ቀድሞ በርቶ ከሆነ 'old_code' (ያለውን ኮድ) መጠየቅ አለበት።
         """
         # --- 1. Policy Check: NGO ሰራተኛ ማጥፋት አይችልም ---
         if not enable and user.is_staff:
@@ -223,26 +222,37 @@ class ProfileService:
                 code="mfa_policy_violation"
             )
 
+        # --- 2. Security Challenge: MFA ቀድሞ በርቶ ከሆነ ኮድ መጠየቅ አለበት ---
+        if user.mfa_enabled:
+            if not old_code:
+                raise PermissionDeniedError(
+                    detail="MFAን ለመለወጥ ወይም ለማጥፋት መጀመሪያ ያለውን የማረጋገጫ ኮድ ማስገባት አለብዎት።",
+                    code="mfa_verification_required"
+                )
+            
+            # ያለውን ኮድ መፈተሽ
+            if not ProfileService.verify_mfa_code(user, old_code):
+                raise PermissionDeniedError(
+                    detail="ያስገቡት የድሮ ማረጋገጫ ኮድ የተሳሳተ ነው።",
+                    code="invalid_old_mfa_code"
+                )
+
+        # --- 3. Setup or Disable Mode ---
         if enable:
-            # --- 2. Setup Mode (ገና Enable አናደርገውም) ---
+            # Setup Mode
             user.mfa_type = mfa_type
-            
-            if mfa_type == 'TOTP':
-                # Secret ከሌለው ያመነጫል (ለ Google Authenticator)
-                if not user.mfa_secret:
-                    user.mfa_secret = pyotp.random_base32()
-            
+            if mfa_type == 'TOTP' and not user.mfa_secret:
+                user.mfa_secret = pyotp.random_base32()
             elif mfa_type == 'EMAIL':
-                # ይሄ ነው ቁልፉ! ኮዱን ቀድሞ ይልካል (ኢሜሉ መስራቱን ለማረጋገጥ)
                 from .services import IdentityVerificationService
                 IdentityVerificationService.send_otp_email(user)
             
-            # ማሳሰቢያ፡ mfa_enabled ገና False ነው! ተጠቃሚው ኮድ እስኪያረጋግጥ ይጠበቃል።
+            # አሁንም mfa_enabled ገና False ነው (ተጠቃሚው ኮድ እስኪያረጋግጥ)
             user.save(update_fields=['mfa_type', 'mfa_secret'])
-            return user # ተጠቃሚው 'Pending' መሆኑን ቪውሴቱ ያውቃል
+            return user
             
         else:
-            # --- 3. Disable Mode (ማጥፋት) ---
+            # Disable Mode (ማጥፋት)
             user.mfa_enabled = False
             user.save(update_fields=['mfa_enabled'])
             return user
