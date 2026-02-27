@@ -1,17 +1,45 @@
-from core.exceptions import IdentityError, ServiceUnavailableError, PermissionDeniedError,ComplianceError
+import logging
+from django.db import transaction
+from django.conf import settings
+from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, status, permissions, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.contrib.auth import update_session_auth_hash
 from rest_framework_simplejwt.tokens import RefreshToken
-from django_filters.rest_framework import DjangoFilterBackend
 
-# ሰርቪሶች እና ፐርሚሽኖች (ቀደም ብለን የሰራናቸው)
-from .models import NGOStaff, UserPermission,NGO,User, NGOBlacklist,GlobalFaydaBlacklist
-from .serializers import UserSerializer, FaydaVerificationSerializer,NGOStaffSerializer, UserPermissionSerializer,NGOSerializer,UserBlacklistSerializer
-from .services import IdentityVerificationService, ProfileService, SocialAuthService,StaffService, PermissionService,NGOService, ComplianceService,ReputationService, GovernanceService
+# Logging ዝግጅት
+logger = logging.getLogger(__name__)
+
+# ያንተ Custom Exceptions
+from core.exceptions import (
+    IdentityError, ServiceUnavailableError, 
+    PermissionDeniedError, ComplianceError
+)
+
+# Serializers
+from .serializers import (
+    UserSerializer, FaydaVerificationSerializer, 
+    NGOStaffSerializer, UserPermissionSerializer, 
+    NGOSerializer, UserBlacklistSerializer
+)
+
+# Services
+from .services import (
+    IdentityVerificationService, ProfileService, 
+    SocialAuthService, StaffService, PermissionService, 
+    NGOService, ComplianceService, ReputationService, 
+    GovernanceService
+)
+
+# Permissions & Models (ቀድሞ የጻፍካቸው)
+from .models import (
+    NGOStaff, UserPermission, NGO, User, 
+    NGOBlacklist, GlobalFaydaBlacklist
+)
 from .permissions import (
-    IsIdentityClean, IsMFAEnforced, IsTenantMember, IsNGOAdminOnly, FaydaCircuitBreaker,
+    IsIdentityClean, IsMFAEnforced, IsTenantMember, 
+    IsNGOAdminOnly, FaydaCircuitBreaker
 )
 class AuthViewSet(viewsets.GenericViewSet):
     """
@@ -77,20 +105,47 @@ class AuthViewSet(viewsets.GenericViewSet):
             return Response({"message": "ኢሜልዎ ተረጋግጧል።"})
         return Response({"error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"}, status=400)
 
+    
     @action(detail=False, methods=['post'], url_path='social-auth')
     def social_auth(self, request):
-        """3. Social Auth - ከ SocialAuthService.register_or_login_social ጋር የተጣጣመ"""
-        try:
-            # ሰርቪሱ የሚጠብቀው 'profile_data' (dict) ነው
-            user = SocialAuthService.register_or_login_social(request.data)
-            refresh = RefreshToken.for_user(user)
-            return Response({
-                "user": UserSerializer(user).data,
-                "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)}
-            })
-        except Exception as e:
-            return Response({"error": str(e)}, status=401)
+        """
+        UC-03: Social Authentication (Google/Facebook).
+        Frontend-ዱ 'provider' እና 'token' (ID Token) ብቻ ይልካል።
+        """
+        provider = request.data.get('provider')
+        token = request.data.get('token')
 
+        # 1. መረጃው መሟላቱን ቼክ እናደርጋለን
+        if not provider or not token:
+            return Response(
+                {"error": "Provider and Token are required."}, 
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # 2. ሰርቪሱን እንጠራለን - ሰርቪሱ ራሱ Verify አድርጎ ተጠቃሚውን ያመጣል
+            user = SocialAuthService.register_or_login_social(provider, token)
+            
+            # 3. ለተጠቃሚው JWT Token እናመነጫለን
+            refresh = RefreshToken.for_user(user)
+            
+            return Response({
+                "message": "Login successful",
+                "user": UserSerializer(user).data,
+                "tokens": {
+                    "refresh": str(refresh),
+                    "access": str(refresh.access_token)
+                }
+            }, status=status.HTTP_200_OK)
+
+        except IdentityError as e:
+            # ያንተ Custom IdentityError (ለምሳሌ አካውንቱ የታገደ ከሆነ)
+            return Response({"error": e.detail, "code": e.code}, status=e.status_code)
+            
+        except Exception as e:
+            # ሌሎች ያልተጠበቁ ስህተቶች
+            logger.error(f"Unexpected Social Auth Error: {str(e)}")
+            return Response({"error": "An unexpected error occurred during social authentication."}, status=500)
     # --- 2. Identity & Profile ---
     @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny])
     def login(self, request):

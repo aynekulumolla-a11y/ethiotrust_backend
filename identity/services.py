@@ -157,34 +157,65 @@ class IdentityVerificationService:
         return legal_name.lower().startswith(current_name.lower()[:3])
 class SocialAuthService:
     """Handles Chapter 2.1: Password-less Social Authentication with Conflict Resolution."""
-    
+
+    @staticmethod
+    def verify_social_token(provider, token):
+        """ከ Frontend የመጣውን ኮድ ከ Google/FB ጋር ያረጋግጣል።"""
+        try:
+            if provider == 'google':
+                response = requests.get(f"https://oauth2.googleapis.com/tokeninfo?id_token={token}", timeout=5)
+                if response.status_code == 200:
+                    data = response.json()
+                    return {'social_id': data['sub'], 'email': data.get('email'), 'full_name': data.get('name')}
+            
+            elif provider == 'facebook':
+                response = requests.get(f"https://graph.facebook.com/me?fields=id,name,email&access_token={token}", timeout=5)
+                if response.status_code == 200:
+                    data = response.json()
+                    return {'social_id': data['id'], 'email': data.get('email'), 'full_name': data.get('name')}
+        except Exception as e:
+            logger.error(f"Social Verification Error: {str(e)}")
+        return None
+
     @staticmethod
     @transaction.atomic
-    def register_or_login_social(profile_data):
+    def register_or_login_social(provider, token):
+        """
+        አሁን በቀጥታ 'token' ይቀበላል። ሰርቪሱ ራሱ አረጋግጦ (Verify) ምዝገባውን ያከናውናል፦
+        1. Token Verification
+        2. Account Linking (Conflict Resolution)
+        3. New User Creation
+        """
+        # 1. መጀመሪያ Token-ኑን እዚሁ እናረጋግጣለን
+        profile_data = SocialAuthService.verify_social_token(provider, token)
+        if not profile_data:
+            raise IdentityError(detail="የሶሻል ማረጋገጫው አልተሳካም።", code="invalid_social_token")
+
         social_id = profile_data.get('social_id')
-        provider = profile_data.get('auth_provider')
         email = profile_data.get('email')
-        
+        full_name = profile_data.get('full_name') or "Social User"
+
+        # 2. በሶሻል መታወቂያው ካለ እንፈልጋለን
         user = User.objects.filter(social_id=social_id, auth_provider=provider).first()
-        
+
         if not user:
+            # 3. በሶሻል የለም ግን በኢሜል ካለ (Linking Logic)
             if email and User.objects.filter(email=email).exists():
                 user = User.objects.get(email=email)
 
-                # ተጠቃሚው ከታገደ IdentityError እንወረውራለን
+                # አካውንቱ የታገደ ከሆነ እዚህ ጋር እናቆማለን
                 if not user.is_active:
-                    raise IdentityError(
-                        detail="ይህ አካውንት ታግዷል። እባክዎ አስተዳዳሪውን ያነጋግሩ።",
-                        code="account_deactivated"
-                    )
+                    raise IdentityError(detail="ይህ አካውንት ታግዷል።", code="account_deactivated")
 
                 user.social_id = social_id
                 user.auth_provider = provider
                 user.save(update_fields=['social_id', 'auth_provider'])
-                log_identity_audit(user, "SOCIAL_LINKING", f"Linked {provider} to existing email account.")
+                log_identity_audit(user, "SOCIAL_LINKING", f"Linked {provider} to existing account.")
+            
             else:
+                # 4. ጨርሶ ከሌለ አዲስ እንፈጥራለን
                 user = User.objects.create(
-                    full_name=profile_data.get('full_name'),
+                    full_name=full_name,
                     email=email,
                     social_id=social_id,
                     auth_provider=provider,
@@ -194,16 +225,12 @@ class SocialAuthService:
                 user.set_unusable_password() 
                 user.save()
                 log_identity_audit(user, "SOCIAL_REGISTRATION", f"User joined via {provider}.")
-        
-        # አካውንቱ Active መሆኑን በድጋሚ ቼክ እናደርጋለን
-        if user and not user.is_active:
-             raise IdentityError(
-                 detail="ይህ አካውንት ዝግ ነው።",
-                 code="account_disabled"
-             )
+
+        # 5. መጨረሻ ላይ ሁልጊዜ Active መሆኑን ቼክ እናደርጋለን
+        if not user.is_active:
+             raise IdentityError(detail="ይህ አካውንት ዝግ ነው።", code="account_disabled")
              
         return user
-
 
 class ProfileService:
     """Handles User-driven security settings with Staff Policy Enforcement."""
