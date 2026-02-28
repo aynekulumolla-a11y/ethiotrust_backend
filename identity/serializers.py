@@ -19,10 +19,6 @@ from .validators import (
 User = get_user_model()
 
 
-
-
-User = get_user_model()
-
 class NGOSerializer(serializers.ModelSerializer):
     """
     Serializer for NGO Institutional Onboarding.
@@ -131,32 +127,47 @@ class UserSerializer(serializers.ModelSerializer):
             'auth_provider', 'social_id', 'trust_level', 'fayda_status',
             'is_staff', 'ngo', 'password', 'password_confirm', 'mfa_enabled'
         ]
+        
+        # --- ይህች ናት የተጨመረችው ክፍል ---
+        extra_kwargs = {
+            'email': {'validators': []}, 
+            'phone_number': {'validators': []}
+        }
 
     def validate(self, data):
-        """Cross-Field Validation: Password matches and Social ID checks."""
-        auth_provider = data.get('auth_provider', C.AUTH_PROVIDERS['LOCAL'])
-
-        if auth_provider == C.AUTH_PROVIDERS['LOCAL']:
-            password = data.get('password')
-            password_confirm = data.get('password_confirm')
-            
-            if not data.get('phone_number'):
-                raise serializers.ValidationError({"phone_number": "ስልክ ቁጥር ለኖርማል አካውንት ግዴታ ነው።"})
-            if not password:
-                raise serializers.ValidationError({"password": "የይለፍ ቃል ግዴታ ነው።"})
-            
-            # የይለፍ ቃል ማረጋገጫ
-            if password != password_confirm:
-                raise serializers.ValidationError({
-                    "password_confirm": "የሰጡት ሁለቱ የይለፍ ቃላት አይመሳሰሉም።"
-                })
+        """Cross-Field Validation: ለአዲስ ምዝገባ እና ለ Update የተለየ ቼክ ያደርጋል።"""
+        auth_provider = data.get('auth_provider', C.AUTH_PROVIDERS.get('LOCAL', 'local'))
         
-        elif auth_provider in [C.AUTH_PROVIDERS['GOOGLE'], C.AUTH_PROVIDERS['FACEBOOK']]:
-            if not data.get('social_id'):
+        # 'self.instance' ካለ ተጠቃሚው ቀድሞ አለ ማለት ነው (PATCH/Update)
+        is_update = self.instance is not None
+
+        # 1. ለ LOCAL Auth የሚደረግ ቼክ
+        if auth_provider == C.AUTH_PROVIDERS.get('LOCAL', 'local'):
+            # አዲስ ምዝገባ (Create) ከሆነ ብቻ እነዚህን ግዴታ እናደርጋለን
+            if not is_update:
+                password = data.get('password')
+                password_confirm = data.get('password_confirm')
+                
+                if not data.get('phone_number'):
+                    raise serializers.ValidationError({"phone_number": "ስልክ ቁጥር ለኖርማል አካውንት ግዴታ ነው።"})
+                if not password:
+                    raise serializers.ValidationError({"password": "የይለፍ ቃል ግዴታ ነው።"})
+                
+                # የይለፍ ቃል ማረጋገጫ
+                if password != password_confirm:
+                    raise serializers.ValidationError({
+                        "password_confirm": "የሰጡት ሁለቱ የይለፍ ቃላት አይመሳሰሉም።"
+                    })
+            
+            # ለ Update (PATCH) ከሆነ ግን ስልክ ቁጥር ወይም ፓስወርድ ባይላክም ዝም ይላል
+
+        # 2. ለ Social Auth የሚደረግ ቼክ
+        elif auth_provider in [C.AUTH_PROVIDERS.get('GOOGLE'), C.AUTH_PROVIDERS.get('FACEBOOK')]:
+            # ለሶሻል አካውንት social_id ሁልጊዜ (ምዝገባም ቢሆን) ያስፈልጋል
+            if not is_update and not data.get('social_id'):
                 raise serializers.ValidationError({"social_id": "Social ID is required for third-party auth."})
         
         return data
-
     @transaction.atomic
     def create(self, validated_data):
         """

@@ -1,7 +1,7 @@
 from core.exceptions import IdentityError, ServiceUnavailableError, PermissionDeniedError,ComplianceError
 from django.db import transaction
 import pyotp
-
+import requests
 from django.utils import timezone
 from django.core.cache import cache
 from datetime import timedelta
@@ -24,35 +24,52 @@ class IdentityVerificationService:
     SRS Section 3.4.2.1: Unified Identity Verification.
     Handles Progressive KYC (Level 1 -> Level 2), Email OTP, and Fayda API Integration.
     """
-
+    @staticmethod
+    def verify_and_consume_otp(email, code):
+        """ኮዱን ያረጋግጣል፣ ካረጋገጠ በኋላ ወዲያውኑ ያጠፋዋል።"""
+        cache_key = f"email_otp_{email}"
+        cached_otp = cache.get(cache_key)
+        
+        if cached_otp and str(cached_otp) == str(code):
+            cache.delete(cache_key) # ኮዱን 'በላነው' (Single-use)
+            return True
+        return False
+     
     @staticmethod
     @transaction.atomic
     def register_local_user(user_data):
-        """
-        NEW: Handles local account creation and triggers verification.
-        Refactored from UserSerializer.create for better SOC (Separation of Concerns).
-        """
+        email = user_data.get('email')
         password = user_data.pop('password', None)
-        user_data['trust_level'] = C.TRUST_LEVELS['BASIC']
         
-        # 1. Create the User record
-        user = User.objects.create(**user_data)
-        
-        # 2. Securely set password
-        if password:
-            user.set_password(password)
+        # 1. መጀመሪያ ተጠቃሚው ቀድሞ መኖሩን በኢሜል እንፈልጋለን
+        user = User.objects.filter(email=email).first()
+
+        if user:
+            # 2. ተጠቃሚው ካለ ግን ገና Active ካልሆነ (ያልተረጋገጠ)
+            if not user.is_active:
+                # መረጃውን እናድሳለን (ምናልባት ስሙን ወይም ፓስወርዱን ቀይሮ ከሆነ)
+                for attr, value in user_data.items():
+                    setattr(user, attr, value)
+                if password:
+                    user.set_password(password)
+                user.save()
+            else:
+                # ተጠቃሚው ቀድሞውኑ Active ከሆነ (Register አድርጎ የጨረሰ)
+                raise IdentityError(detail="ይህ ኢሜል ቀድሞ ተመዝግቧል። እባክዎ ይግቡ።", code="email_exists")
         else:
-            user.set_unusable_password()
-        
-        user.save()
+            # 3. ጨርሶ ከሌለ አዲስ እንፈጥራለን
+            user = User.objects.create(is_active=False, **user_data)
+            if password:
+                user.set_password(password)
+            else:
+                user.set_unusable_password()
+            user.save()
 
-        # 3. Trigger Email OTP if email is provided
-        if user.email:
-            IdentityVerificationService.send_otp_email(user)
+        # 4. ሁልጊዜ OTP እንልካለን (ለአዲስም ሆነ ለነበረው)
+        IdentityVerificationService.send_otp_email(user)
             
-        log_identity_audit(user, "LOCAL_REGISTRATION", "Account created successfully. OTP triggered.")
+        log_identity_audit(user, "LOCAL_REGISTRATION", "Registration/Resend attempt. OTP triggered.")
         return user
-
     @staticmethod
     def send_otp_email(user):
         """
@@ -234,7 +251,20 @@ class SocialAuthService:
 
 class ProfileService:
     """Handles User-driven security settings with Staff Policy Enforcement."""
-    
+    @staticmethod
+    def verify_mfa_code(user, code):
+        if not code:
+            return False
+
+        if user.mfa_type == 'TOTP':
+            totp = pyotp.totp.TOTP(user.mfa_secret)
+            return totp.verify(code)
+            
+        elif user.mfa_type == 'EMAIL':
+            # ማእከላዊውን ሰርቪስ በመጥራት ኮዱን እናረጋግጣለን (በዚያውም ይጠፋል)
+            return IdentityVerificationService.verify_and_consume_otp(user.email, code)
+            
+        return False
     @staticmethod
     @transaction.atomic
     def toggle_mfa(user, enable=True, mfa_type='EMAIL', verification_code=None):
@@ -278,29 +308,8 @@ class ProfileService:
             user.mfa_enabled = False
             user.save(update_fields=['mfa_enabled'])
             return user
-    @staticmethod
-    def verify_mfa_code(user, code):
-        """
-        MFA ኮድ ትክክል መሆኑን ያረጋግጣል።
-        ይህ ፈንክሽን በሁለት ቦታ ያገለግላል፦
-        1. ለመጀመሪያ ጊዜ MFA Setup ሲደረግ ለማረጋገጥ።
-        2. ዘወትር Login ሲደረግ Token ለመስጠት።
-        """
-        if not code:
-            return False
-
-        if user.mfa_type == 'TOTP':
-            # ለ Google Authenticator (ከስልኩ የሚመጣው 6 ቁጥር)
-            # ሚስጥራዊ ቁልፉን (Secret) ተጠቅሞ አሁኑኑ መሆን ያለበትን ቁጥር ያሰላል
-            totp = pyotp.totp.TOTP(user.mfa_secret)
-            return totp.verify(code)
-            
-        elif user.mfa_type == 'EMAIL':
-            # ለ Email (ከ Cache ውስጥ ፈልጎ ያነጻጽራል)
-            cached_otp = cache.get(f"email_otp_{user.email}")
-            return str(cached_otp) == str(code)
-            
-        return False
+    
+    
 
     @staticmethod
     @transaction.atomic
@@ -606,6 +615,29 @@ class ComplianceService:
             lock_count += 1
             
         return lock_count
+    @staticmethod
+    @transaction.atomic
+    def unlock_after_pod_submission(ngo):
+        """
+        NEW: NGOው PoD ሰነድ ሲጭን ወዲያውኑ የሚጠራ ሎጂክ።
+        ሌሎች ያልተከፈሉ (Overdue) ካምፔይኖች ከሌሉበት ብቻ ይፈታል።
+        """
+        deadline = timezone.now() - timedelta(days=C.COMPLIANCE['POD_DUE_DAYS'])
+        
+        # ሌላ የቀረ (Overdue) ካምፔይን መኖሩን ቼክ ማድረግ
+        has_other_overdue = NGO.objects.filter(
+            ngo_id=ngo.ngo_id,
+            associated_campaigns__status='COMPLETED',
+            associated_campaigns__completed_at__lte=deadline,
+            associated_campaigns__pod_submitted=False
+        ).exists()
+
+        if not has_other_overdue:
+            ngo.is_locked = False
+            ngo.save(update_fields=['is_locked'])
+            log_identity_audit(ngo.admin_user, "INSTITUTIONAL_UNLOCK", "Auto-unlocked after PoD submission.")
+            return True
+        return False
 
 
 class GovernanceService:

@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.contrib.auth import update_session_auth_hash
 from rest_framework_simplejwt.tokens import RefreshToken
+from .utils import log_identity_audit
 
 # Logging ዝግጅት
 logger = logging.getLogger(__name__)
@@ -74,37 +75,63 @@ class AuthViewSet(viewsets.GenericViewSet):
     # --- 1. Registration & Verification ---
     @action(detail=False, methods=['post'])
     def register(self, request):
-        """1. Register (Local) - UserSerializer.createን ይጠራል"""
+        """1. Register (Local) - መጀመሪያ አካውንት ይፈጥራል፣ ግን Token አይሰጥም"""
         serializer = self.get_serializer(data=request.data)
+        
         if serializer.is_valid():
-            # Serializer.create() በውስጡ IdentityVerificationService.register_local_userን ይጠራል
+            # IdentityVerificationService.register_local_userን ይጠራል
+            # ተጠቃሚው is_active=False ሆኖ ይፈጠራል፣ ኮድም ወደ ኢሜሉ ይላካል
             user = serializer.save() 
-            refresh = RefreshToken.for_user(user)
+            
+            # --- ለውጡ እዚህ ጋር ነው ---
+            # ገና ስላልተረጋገጠ 'tokens' አንልክም
             return Response({
-                "user": serializer.data,
-                "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)},
-                "message": "ምዝገባው ተጠናቅቋል። እባክዎ ኢሜልዎን ያረጋግጡ።"
+                "status": "pending_verification",
+                "message": "እባክዎ ወደ ኢሜልዎ የተላከውን ባለ 6 አሃዝ ኮድ ያስገቡ።",
+                "user": {
+                    "user_id": user.user_id,
+                    "email": user.email,
+                    "phone_number": user.phone_number
+                },
+                "next_step": "/api/v1/auth/verify-email/"
             }, status=status.HTTP_201_CREATED)
+            
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=False, methods=['post'], url_path='verify-email')
     def verify_email_otp(self, request):
-        """2. Verify Email OTP - ከ Cache ጋር የተጣጣመ"""
+        """2. Verify Email OTP - ተጠቃሚውን Active አድርጎ Token ይሰጣል"""
         email = request.data.get('email')
         otp = request.data.get('otp')
         
-        from django.core.cache import cache
-        cached_otp = cache.get(f"email_otp_{email}")
-        
-        if cached_otp and str(cached_otp) == str(otp):
+        # 1. ማዕከላዊውን verify_and_consume_otp እንጠራለን (ይሄ ራሱ ያረጋግጣል፣ በዚያውም ከካች ያጠፋል)
+        if IdentityVerificationService.verify_and_consume_otp(email, otp):
             user = User.objects.filter(email=email).first()
-            if user:
-                user.is_active = True
-                user.save(update_fields=['is_active'])
-            cache.delete(f"email_otp_{email}")
-            return Response({"message": "ኢሜልዎ ተረጋግጧል።"})
-        return Response({"error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"}, status=400)
+            if not user:
+                return Response({"status": "error", "error": "ተጠቃሚው አልተገኘም።"}, status=404)
 
+            # 2. ተጠቃሚውን Active እናደርጋለን (ምክንያቱም register ሲያደርግ False ነበርና)
+            user.is_active = True
+            user.save(update_fields=['is_active'])
+
+            # 3. ለተጠቃሚው ወዲያውኑ Token እንሰጠዋለን (Seamless Login)
+            refresh = RefreshToken.for_user(user)
+            
+            return Response({
+                "status": "success",
+                "message": "ኢሜልዎ በተሳካ ሁኔታ ተረጋግጧል። እንኳን ደህና መጡ!",
+                "user": UserSerializer(user).data,
+                "tokens": {
+                    "refresh": str(refresh),
+                    "access": str(refresh.access_token)
+                }
+            }, status=status.HTTP_200_OK)
+
+        # 4. ኮዱ ስህተት ከሆነ ወይም ጊዜው ካለፈ
+        return Response({
+            "status": "error",
+            "error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"
+        }, status=status.HTTP_400_BAD_REQUEST)
     
     @action(detail=False, methods=['post'], url_path='social-auth')
     def social_auth(self, request):
@@ -238,19 +265,35 @@ class AuthViewSet(viewsets.GenericViewSet):
 
     @action(detail=False, methods=['post'], url_path='reset-password')
     def reset_password(self, request):
-        """8. Reset Password - (Confirming OTP and updating password)"""
+        """8. Reset Password - (ኮዱን አረጋግጦ ወዲያውኑ ያጠፋል)"""
         email = request.data.get('email')
         otp = request.data.get('otp')
         new_password = request.data.get('new_password')
         
-        from django.core.cache import cache
-        if cache.get(f"email_otp_{email}") == str(otp):
-            user = User.objects.get(email=email)
+        if not email or not otp or not new_password:
+            return Response({"error": "ኢሜል፣ ኮድ እና አዲስ የይለፍ ቃል ያስፈልጋሉ።"}, status=400)
+
+        # 1. ማዕከላዊውን verify_and_consume_otp እንጥራለን (በዚያውም ካች ይጠፋል)
+        if IdentityVerificationService.verify_and_consume_otp(email, otp):
+            user = User.objects.filter(email=email).first()
+            if not user:
+                return Response({"error": "ተጠቃሚው አልተገኘም።"}, status=404)
+            
+            # 2. አዲሱን ፓስወርድ እናስቀምጣለን
             user.set_password(new_password)
             user.save()
-            cache.delete(f"email_otp_{email}")
-            return Response({"message": "የይለፍ ቃልዎ ተቀይሯል።"})
-        return Response({"error": "የተሳሳተ ኮድ።"}, status=400)
+            
+            log_identity_audit(user, "PASSWORD_RESET", "Password changed via OTP.")
+            
+            return Response({
+                "status": "success",
+                "message": "የይለፍ ቃልዎ በተሳካ ሁኔታ ተቀይሯል። አሁን መግባት ይችላሉ።"
+            }, status=200)
+
+        return Response({
+            "status": "error", 
+            "error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"
+        }, status=400)
 
     # --- 4. Security & Sessions ---
     @action(detail=False, methods=['post'], url_path='change-password')
@@ -267,11 +310,6 @@ class AuthViewSet(viewsets.GenericViewSet):
     
     @action(detail=False, methods=['post'], url_path='toggle-mfa')
     def toggle_mfa(self, request):
-        """
-        MFA Setup ማስጀመሪያ። 
-        1. ለመጀመሪያ ጊዜ ማብራት (በሪጅስትሬሽን ኢሜል)
-        2. መቀየር/ማጥፋት (ባለው MFA)
-        """
         enable = request.data.get('enable', True)
         mfa_type = request.data.get('mfa_type', 'EMAIL')
         verification_code = request.data.get('verification_code') or request.data.get('old_code')
@@ -284,6 +322,7 @@ class AuthViewSet(viewsets.GenericViewSet):
                 verification_code=verification_code
             )
             
+            # ስኬታማ ሲሆን (Execution Phase)
             if enable:
                 response_data = {
                     "status": "pending",
@@ -293,21 +332,36 @@ class AuthViewSet(viewsets.GenericViewSet):
                 if mfa_type == 'TOTP':
                     response_data["otp_uri"] = ProfileService.get_totp_uri(user)
                     response_data["mfa_secret"] = user.mfa_secret
-                return Response(response_data)
+                return Response(response_data, status=status.HTTP_200_OK)
             
-            return Response({"status": "success", "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"})
+            return Response({"status": "success", "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"}, status=status.HTTP_200_OK)
 
-        # እዚህ ጋር ነው መስተካከል ያለበት፡ IdentityError-ን እንይዛለን
         except IdentityError as e:
+            # --- ሪል ወርልድ ማስተካከያ እዚህ ጋር ነው ---
+            if e.code == "verification_required":
+                # 'Bad Request' (400) ፋንታ 'Accepted' (202) እንጠቀማለን
+                # ይህ ማለት ሂደቱ እንዲቀጥል ኮድ ያስፈልጋል ማለት ነው
+                return Response({
+                    "status": "verification_required",
+                    "message": str(e.detail),
+                    "code": e.code,
+                    "next_step": "/api/v1/auth/confirm-mfa-setup/"
+                }, status=status.HTTP_202_ACCEPTED)
+            
+            # ሌሎች እውነተኛ ስህተቶች (ለምሳሌ Policy Violation) 400 ሆነው ይቀጥላሉ
             return Response({
-                "status": "verification_required" if e.code == "verification_required" else "error",
+                "status": "error",
                 "error": str(e.detail),
                 "code": e.code
-            }, status=e.status_code)
+            }, status=status.HTTP_400_BAD_REQUEST)
             
         except Exception as e:
-            # ለዲባጊንግ እንዲመችህ ስህተቱን ሎግ ማድረግ ትችላለህ
-            return Response({"error": "የማይታወቅ ስህተት ገጥሟል።"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response(
+                {"status": "error", "error": "የማይታወቅ ስህተት ገጥሟል።"}, 
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    
     @action(detail=False, methods=['post'], url_path='confirm-mfa-setup')
     def confirm_mfa_setup(self, request):
         """
@@ -316,15 +370,27 @@ class AuthViewSet(viewsets.GenericViewSet):
         """
         code = request.data.get('code')
         if not code:
-            return Response({"error": "የማረጋገጫ ኮድ ያስፈልጋል።"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({
+                "status": "error",
+                "error": "የማረጋገጫ ኮድ ያስፈልጋል።"
+            }, status=status.HTTP_400_BAD_REQUEST)
             
         # ሰርቪሱ ኮዱን አረጋግጦ በይፋ ያበራዋል
         success, message = ProfileService.confirm_and_enable_mfa(request.user, code)
         
         if success:
-            return Response({"status": "success", "message": message}, status=status.HTTP_200_OK)
+            return Response({
+                "status": "success", 
+                "message": message,
+                "mfa_enabled": True,  # <--- ይህ ለ Frontend በጣም ጠቃሚ ነው
+                "mfa_type": request.user.mfa_type # የትኛው እንደበራ ለማወቅ
+            }, status=status.HTTP_200_OK)
         
-        return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            "status": "error",
+            "error": message,
+            "code": "invalid_verification_code"
+        }, status=status.HTTP_400_BAD_REQUEST)
     @action(detail=False, methods=['post'])
     def logout(self, request):
         """11. Logout - Blacklist Refresh Token"""
@@ -335,6 +401,86 @@ class AuthViewSet(viewsets.GenericViewSet):
         except: return Response({"error": "Invalid Token"}, status=400)
 
    
+class AdminIAMViewSet(viewsets.ModelViewSet):
+    """
+    SYSTEM ADMIN MODULE (SRS 3.4.2.2):
+    ለ EthioTrust ሲስተም አስተዳዳሪዎች ብቻ (Super-admins) የተሰጠ ስልጣን።
+    አዳዲስ NGOዎችን መመዝገብ፣ መቆለፍ እና የሲስተም ጤንነትን መከታተያ።
+    """
+    queryset = NGO.objects.all().select_related('admin_user', 'onboarded_by')
+    serializer_class = NGOSerializer
+    
+    # የደህንነት ጥበቃ (Superuser ብቻ + MFA የግድ ነው)
+    # ማሳሰቢያ፡ IsAdminUser የ django is_superuser ፍላግን ቼክ ያደርጋል
+    permission_classes = [permissions.IsAdminUser, IsMFAEnforced]
+
+    # ==========================================
+    # 1. NGO Onboarding (ተቋማዊ ምዝገባ)
+    # ==========================================
+    def perform_create(self, serializer):
+        """
+        NGOService.onboard_ngo በመጥራት NGOውን ይፈጥራል፣ 
+        የተመደበውን አድሚን ወደ 'Staff' ከፍ ያደርጋል፣ MFA ያስገድዳል።
+        """
+        # Serializer.save() በውስጡ NGOService.onboard_ngoን ይጠራል
+        serializer.save()
+
+    # ==========================================
+    # 2. Automated Compliance (የፖሊሲ ማስከበር)
+    # ==========================================
+    
+
+    @action(detail=False, methods=['post'], url_path='run-compliance-check')
+    def force_compliance_check(self, request):
+        """
+        UC-06: Midnight Policeman Logic.
+        ሪፖርት (PoD) ያላቀረቡ NGOዎችን በሲስተም ደረጃ ፈልጎ ማገጃ።
+        ይህ ተግባር በየቀኑ በክሮን ጆብ (Cron Job) ቢጠራም፣ አድሚኑ እዚህ ጋር በእጅ ማስነሳት ይችላል።
+        """
+        lock_count = ComplianceService.run_daily_lock_check()
+        
+        return Response({
+            "status": "success",
+            "execution_time": request.now if hasattr(request, 'now') else None,
+            "locked_ngos_count": lock_count,
+            "message": f"የፓሊሲ ፍተሻ ተጠናቋል። {lock_count} ድርጅቶች በህግ ጥሰት ታግደዋል።"
+        }, status=status.HTTP_200_OK)
+
+    # ==========================================
+    # 3. Governance & Control (ቁጥጥር)
+    # ==========================================
+    @action(detail=True, methods=['post'], url_path='toggle-lock')
+    def toggle_ngo_lock(self, request, pk=None):
+        """
+        NGOዎችን በእጅ ለመቆለፍ ወይም ለመፍታት (Manual Override)።
+        ለምሳሌ፦ አንድ NGO የታገደበትን ሰነድ ሲያሟላ መፍቻ ያገለግላል።
+        """
+        ngo = self.get_object()
+        current_status = ngo.is_locked
+        
+        ngo.is_locked = not current_status
+        ngo.save(update_fields=['is_locked'])
+        
+        # ኦዲት ሎግ (Audit Log)
+       
+        log_identity_audit(
+            request.user, 
+            "MANUAL_LOCK_TOGGLE", 
+            f"NGO '{ngo.ngo_name}' status changed to {'Locked' if ngo.is_locked else 'Unlocked'}"
+        )
+        
+        return Response({
+            "ngo_name": ngo.ngo_name,
+            "is_locked": ngo.is_locked,
+            "status": "Updated Successfully"
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['get'], url_path='audit-trail')
+    def get_ngo_audit_trail(self, request, pk=None):
+        """የአንድን NGO ታሪክ (ምዝገባ፣ እገዳ፣ የሰራተኛ ለውጥ) ማያ Endpoint።"""
+        ngo = self.get_object()
+        # እዚህ ጋር ከ AuditLog ሞዴል ዳታውን ማምጣት ይቻላል (ወደፊት የሚሰራ)
+        return Response({"message": f"Audit trail for {ngo.ngo_name} is under development."})
 class NGOStaffViewSet(viewsets.ModelViewSet):
     """
     IAM Module: NGO Workforce & Governance (SRS 3.4.2.3).
@@ -444,86 +590,7 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
                 return Response(serializer.data)
             return Response(serializer.errors, status=400)
         return Response(self.get_serializer(ngo).data)
-class AdminIAMViewSet(viewsets.ModelViewSet):
-    """
-    SYSTEM ADMIN MODULE (SRS 3.4.2.2):
-    ለ EthioTrust ሲስተም አስተዳዳሪዎች ብቻ (Super-admins) የተሰጠ ስልጣን።
-    አዳዲስ NGOዎችን መመዝገብ፣ መቆለፍ እና የሲስተም ጤንነትን መከታተያ።
-    """
-    queryset = NGO.objects.all().select_related('admin_user', 'onboarded_by')
-    serializer_class = NGOSerializer
-    
-    # የደህንነት ጥበቃ (Superuser ብቻ + MFA የግድ ነው)
-    # ማሳሰቢያ፡ IsAdminUser የ django is_superuser ፍላግን ቼክ ያደርጋል
-    permission_classes = [permissions.IsAdminUser, IsMFAEnforced]
 
-    # ==========================================
-    # 1. NGO Onboarding (ተቋማዊ ምዝገባ)
-    # ==========================================
-    def perform_create(self, serializer):
-        """
-        NGOService.onboard_ngo በመጥራት NGOውን ይፈጥራል፣ 
-        የተመደበውን አድሚን ወደ 'Staff' ከፍ ያደርጋል፣ MFA ያስገድዳል።
-        """
-        # Serializer.save() በውስጡ NGOService.onboard_ngoን ይጠራል
-        serializer.save()
-
-    # ==========================================
-    # 2. Automated Compliance (የፖሊሲ ማስከበር)
-    # ==========================================
-    
-
-    @action(detail=False, methods=['post'], url_path='run-compliance-check')
-    def force_compliance_check(self, request):
-        """
-        UC-06: Midnight Policeman Logic.
-        ሪፖርት (PoD) ያላቀረቡ NGOዎችን በሲስተም ደረጃ ፈልጎ ማገጃ።
-        ይህ ተግባር በየቀኑ በክሮን ጆብ (Cron Job) ቢጠራም፣ አድሚኑ እዚህ ጋር በእጅ ማስነሳት ይችላል።
-        """
-        lock_count = ComplianceService.run_daily_lock_check()
-        
-        return Response({
-            "status": "success",
-            "execution_time": request.now if hasattr(request, 'now') else None,
-            "locked_ngos_count": lock_count,
-            "message": f"የፓሊሲ ፍተሻ ተጠናቋል። {lock_count} ድርጅቶች በህግ ጥሰት ታግደዋል።"
-        }, status=status.HTTP_200_OK)
-
-    # ==========================================
-    # 3. Governance & Control (ቁጥጥር)
-    # ==========================================
-    @action(detail=True, methods=['post'], url_path='toggle-lock')
-    def toggle_ngo_lock(self, request, pk=None):
-        """
-        NGOዎችን በእጅ ለመቆለፍ ወይም ለመፍታት (Manual Override)።
-        ለምሳሌ፦ አንድ NGO የታገደበትን ሰነድ ሲያሟላ መፍቻ ያገለግላል።
-        """
-        ngo = self.get_object()
-        current_status = ngo.is_locked
-        
-        ngo.is_locked = not current_status
-        ngo.save(update_fields=['is_locked'])
-        
-        # ኦዲት ሎግ (Audit Log)
-        from .utils import log_identity_audit
-        log_identity_audit(
-            request.user, 
-            "MANUAL_LOCK_TOGGLE", 
-            f"NGO '{ngo.ngo_name}' status changed to {'Locked' if ngo.is_locked else 'Unlocked'}"
-        )
-        
-        return Response({
-            "ngo_name": ngo.ngo_name,
-            "is_locked": ngo.is_locked,
-            "status": "Updated Successfully"
-        }, status=status.HTTP_200_OK)
-
-    @action(detail=True, methods=['get'], url_path='audit-trail')
-    def get_ngo_audit_trail(self, request, pk=None):
-        """የአንድን NGO ታሪክ (ምዝገባ፣ እገዳ፣ የሰራተኛ ለውጥ) ማያ Endpoint።"""
-        ngo = self.get_object()
-        # እዚህ ጋር ከ AuditLog ሞዴል ዳታውን ማምጣት ይቻላል (ወደፊት የሚሰራ)
-        return Response({"message": f"Audit trail for {ngo.ngo_name} is under development."})
 class ReputationViewSet(viewsets.GenericViewSet):
     """
     IAM Module: Reputation & Trust Management (SRS 3.4.1).
