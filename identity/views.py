@@ -322,25 +322,35 @@ class AuthViewSet(viewsets.GenericViewSet):
                 verification_code=verification_code
             )
             
-            # ስኬታማ ሲሆን (Execution Phase)
+            # --- የስኬት ምላሽ (Success Responses) ---
             if enable:
-                response_data = {
-                    "status": "pending",
-                    "message": f"የ{mfa_type} MFA ዝግጅት ተጀምሯል። እባክዎ አዲሱን ኮድ በ /confirm-mfa-setup/ ያረጋግጡ።",
-                    "mfa_type": user.mfa_type
-                }
+                # ሁኔታ 1: ወደ TOTP መቀየር (ገና ማረጋገጫ ያስፈልገዋል)
                 if mfa_type == 'TOTP':
-                    response_data["otp_uri"] = ProfileService.get_totp_uri(user)
-                    response_data["mfa_secret"] = user.mfa_secret
-                return Response(response_data, status=status.HTTP_200_OK)
+                    return Response({
+                        "status": "pending",
+                        "message": "የTOTP MFA ዝግጅት ተጀምሯል። እባክዎ አዲሱን የApp ኮድ በ /confirm-mfa-setup/ ያረጋግጡ።",
+                        "mfa_type": "TOTP",
+                        "otp_uri": ProfileService.get_totp_uri(user),
+                        "mfa_secret": user.mfa_secret
+                    }, status=status.HTTP_200_OK)
+                
+                # ሁኔታ 2: ወደ EMAIL መቀየር (እዚሁ ተጠናቋል)
+                return Response({
+                    "status": "success",
+                    "message": "MFA በተሳካ ሁኔታ ወደ EMAIL ተቀይሯል።",
+                    "mfa_type": "EMAIL",
+                    "mfa_enabled": True
+                }, status=status.HTTP_200_OK)
             
-            return Response({"status": "success", "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"}, status=status.HTTP_200_OK)
+            # ሁኔታ 3: MFAን ሙሉ በሙሉ ማጥፋት
+            return Response({
+                "status": "success", 
+                "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"
+            }, status=status.HTTP_200_OK)
 
         except IdentityError as e:
-            # --- ሪል ወርልድ ማስተካከያ እዚህ ጋር ነው ---
+            # ኮድ ገና ሲጠየቅ (Challenge)
             if e.code == "verification_required":
-                # 'Bad Request' (400) ፋንታ 'Accepted' (202) እንጠቀማለን
-                # ይህ ማለት ሂደቱ እንዲቀጥል ኮድ ያስፈልጋል ማለት ነው
                 return Response({
                     "status": "verification_required",
                     "message": str(e.detail),
@@ -348,7 +358,7 @@ class AuthViewSet(viewsets.GenericViewSet):
                     "next_step": "/api/v1/auth/confirm-mfa-setup/"
                 }, status=status.HTTP_202_ACCEPTED)
             
-            # ሌሎች እውነተኛ ስህተቶች (ለምሳሌ Policy Violation) 400 ሆነው ይቀጥላሉ
+            # ሌሎች ስህተቶች
             return Response({
                 "status": "error",
                 "error": str(e.detail),
@@ -360,8 +370,6 @@ class AuthViewSet(viewsets.GenericViewSet):
                 {"status": "error", "error": "የማይታወቅ ስህተት ገጥሟል።"}, 
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-    
-    
     @action(detail=False, methods=['post'], url_path='confirm-mfa-setup')
     def confirm_mfa_setup(self, request):
         """

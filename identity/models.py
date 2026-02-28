@@ -115,6 +115,7 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
         blank=True,
         help_text="Required for NGO accounts and Social Auth users."
     )
+    
 
     # --- Authentication Metadata ---
     AUTH_PROVIDERS = [
@@ -143,6 +144,13 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
     fayda_status = models.BooleanField(
         default=False, 
         help_text="Flag indicating successful National ID API verification."
+    )
+    fayda_id = models.CharField(
+        max_length=20, 
+        unique=True, 
+        null=True, 
+        blank=True,
+        help_text="National ID (FIN) - Must be unique across all users."
     )
 
     # --- System Access & Security ---

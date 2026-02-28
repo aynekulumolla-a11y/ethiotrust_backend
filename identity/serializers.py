@@ -124,7 +124,7 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'user_id', 'uuid', 'full_name', 'phone_number', 'email',
-            'auth_provider', 'social_id', 'trust_level', 'fayda_status',
+            'auth_provider', 'social_id', 'trust_level', 'fayda_status','fayda_id',
             'is_staff', 'ngo', 'password', 'password_confirm', 'mfa_enabled'
         ]
         
@@ -183,17 +183,15 @@ class UserSerializer(serializers.ModelSerializer):
 class FaydaVerificationSerializer(serializers.Serializer):
     """
     Serializer for UC-01: Fayda Identity Linkage.
+    ተጠቃሚው FIN ቁጥሩን ብቻ ነው የሚሰጠው።
     """
     fayda_id = serializers.CharField(
         required=True, 
-        validators=[validate_fayda_id_format]
-    )
-    
-    full_name = serializers.CharField(
-        required=True,
-        help_text="በፋይዳ መታወቂያዎ ላይ ያለውን ሙሉ ስም ያስገቡ"
+        validators=[validate_fayda_id_format],
+        help_text="የፋይዳ መታወቂያ ቁጥርዎን (FIN) ያስገቡ።"
     )
 
+    # ማሳሰቢያ፡ full_name እዚህ አያስፈልግም፣ ከ User Instance ራሳችን እንወስደዋለን።
     
 class NGOStaffSerializer(serializers.ModelSerializer):
     """
