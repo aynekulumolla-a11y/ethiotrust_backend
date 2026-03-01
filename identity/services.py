@@ -215,45 +215,41 @@ class SocialAuthService:
 
         social_id = profile_data.get('social_id')
         email = profile_data.get('email')
-        full_name = profile_data.get('full_name') or "Social User"
+        full_name = profile_data.get('full_name') or f"{provider}_user_{social_id[:8]}"
 
-        # 1. መጀመሪያ በሶሻል መታወቂያው ወይም በኢሜሉ ተጠቃሚውን መፈለግ
+        # --- OPTION 2: ኢሜል ከሌለ ጊዜያዊ Placeholder መፍጠር ---
+        is_profile_complete = True
+        if not email:
+            # ለጊዜው በ social_id አማካኝነት ልዩ (unique) ኢሜል እንፈጥራለን
+            email = f"{social_id}@{provider}.temporary"
+            is_profile_complete = False 
+        # ---------------------------------------------------
+
         user = User.objects.filter(social_id=social_id, auth_provider=provider).first()
-
-        if not user and email:
+        if not user and is_profile_complete: # ጊዜያዊ ኢሜል ከሆነ በኢሜል አንፈልግም
             user = User.objects.filter(email=email).first()
 
-        # 2. --- FIXED: SECURITY CHECK (BAN STATUS) ---
         if user and user.is_banned:
-            log_identity_audit(user, "BANNED_SOCIAL_LOGIN_ATTEMPT", f"Banned user tried to login via {provider}")
-            raise IdentityError(
-                detail="ይህ አካውንት በህግ ጥሰት ምክንያት የታገደ ነው።", 
-                code="account_banned"
-            )
+            raise IdentityError(detail="ይህ አካውንት የታገደ ነው።", code="account_banned")
 
-        # 3. አካውንት የማገናኘት ስራ (Linking Logic)
         if user:
-            if not user.social_id: # በኢሜል ተገኝቶ ሶሻል አይዲው ካልተመዘገበ
+            # Linking logic... (ያለህበት ይቀጥላል)
+            if not user.social_id:
                 user.social_id = social_id
                 user.auth_provider = provider
-                # --- FIXED: SOCIAL ተጠቃሚ ወዲያውኑ Active መሆን አለበት ---
-                user.is_active = True 
-                user.save(update_fields=['social_id', 'auth_provider', 'is_active'])
-                log_identity_audit(user, "SOCIAL_LINKING", f"Linked {provider} to existing account.")
+                user.save()
         else:
-            # 4. --- FIXED: አዲስ ተጠቃሚ በሶሻል ሲመጣ ---
+            # አዲስ ተጠቃሚ መፍጠር
             user = User.objects.create(
                 full_name=full_name,
                 email=email,
                 social_id=social_id,
                 auth_provider=provider,
-                is_active=True, # ሶሻል ስለሆነ OTP አያስፈልገውም
-                is_banned=False,
-                trust_level=C.TRUST_LEVELS['BASIC']
+                is_active=True,
+                is_profile_complete=is_profile_complete # አዲስ ፊልድ በሞዴሉ ላይ ቢኖር ይመረጣል
             )
-            user.set_unusable_password() 
+            user.set_unusable_password()
             user.save()
-            log_identity_audit(user, "SOCIAL_REGISTRATION", f"User joined via {provider}.")
 
         return user
 

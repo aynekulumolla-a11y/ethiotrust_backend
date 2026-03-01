@@ -163,6 +163,10 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
         default=False, 
         help_text="Permanent restriction due to fraud or policy violation."
     )
+    is_profile_complete = models.BooleanField(
+        default=True, 
+        help_text="ተጠቃሚው ሁሉንም ግዴታ የሆኑ መረጃዎችን (እንደ ኢሜል) ማሟላቱን ያሳያል።"
+    )
     ban_reason = models.TextField(
         null=True, 
         blank=True, 
