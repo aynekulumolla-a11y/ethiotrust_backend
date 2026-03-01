@@ -104,16 +104,16 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
     phone_number = models.CharField(
         max_length=C.FIELD_LIMITS['PHONE'], 
         unique=True, 
-        null=True, 
+        null=True, # ዳያስፖራው ባዶ እንዲተወው ይፈቅዳል
         blank=True,
-        help_text="Primary login for local users (linked to Telebirr/CBE-Birr)."
+        help_text="Optional for Diaspora, but must be unique if provided."
     )
     email = models.EmailField(
         max_length=C.FIELD_LIMITS['EMAIL'], 
         unique=True, 
-        null=True, 
-        blank=True,
-        help_text="Required for NGO accounts and Social Auth users."
+        null=False, # አሁን ግዴታ ነው (Required)
+        blank=False,
+        help_text="Primary login identity and required for all users."
     )
     
 
@@ -198,8 +198,8 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
     objects = MyManager()
 
     # --- Configuration ---
-    USERNAME_FIELD = 'phone_number' # Login identity
-    REQUIRED_FIELDS = ['full_name', 'email']
+    USERNAME_FIELD = 'email' # 'phone_number' የነበረውን ወደ 'email' ቀይረው
+    REQUIRED_FIELDS = ['full_name']
 
     class Meta:
         db_table = 'USER' # Enforcing table name from Section 3.4.2.1
