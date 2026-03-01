@@ -8,8 +8,8 @@ router = DefaultRouter()
 # 2. ViewSet-ዎቹን እንመዘግባለን
 # /api/v1/auth/... ሆኖ እንዲመጣ
 router.register(r'auth', AuthViewSet, basename='auth')
-router.register(r'staff', NGOStaffViewSet, basename='staff')
 router.register(r'admin-iam', AdminIAMViewSet, basename='admin-iam')
+router.register(r'staff', NGOStaffViewSet, basename='staff')
 router.register(r'reputation', ReputationViewSet, basename='reputation')
 
 urlpatterns = [

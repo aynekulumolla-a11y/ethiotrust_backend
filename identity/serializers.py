@@ -8,7 +8,7 @@ from django.db import transaction
 from campaigns.models import CampaignCategory
 from core import constants as C
 from .validators import (
-    validate_ethiopian_phone, 
+    validate_international_phone,
     validate_chapa_bank_account, 
     validate_password_strength,
     validate_ngo_name_rules,
@@ -111,8 +111,9 @@ class UserSerializer(serializers.ModelSerializer):
     )
 
     phone_number = serializers.CharField(
-        validators=[validate_ethiopian_phone],
-        required=False
+        validators=[validate_international_phone],
+        required=False,
+        
     )
 
     user_id = serializers.ReadOnlyField()
@@ -148,8 +149,8 @@ class UserSerializer(serializers.ModelSerializer):
                 password = data.get('password')
                 password_confirm = data.get('password_confirm')
                 
-                if not data.get('phone_number'):
-                    raise serializers.ValidationError({"phone_number": "ስልክ ቁጥር ለኖርማል አካውንት ግዴታ ነው።"})
+                if not data.get('email'):
+                    raise serializers.ValidationError({"email": "ኢሜል ለምዝገባ ግዴታ ነው።"})
                 if not password:
                     raise serializers.ValidationError({"password": "የይለፍ ቃል ግዴታ ነው።"})
                 

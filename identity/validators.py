@@ -4,15 +4,14 @@ from core.exceptions import IdentityError
 from django.utils.translation import gettext_lazy as _
 from core import constants as C
 
-def validate_ethiopian_phone(value):
+def validate_international_phone(value):
     """
-    Validates Ethiopian phone format (+251...) and length against FIELD_LIMITS.
+    ከ + ምልክት ቀጥሎ ከ 7 እስከ 15 አሃዞች መኖራቸውን ያረጋግጣል (ITU-T standard).
     """
-    # Regex for +251 followed by 9 digits starting with 1-9
-    pattern = r'^\+251[1-9]\d{8}$'
+    pattern = r'^\+\d{7,15}$'
     if not re.match(pattern, value):
         raise ValidationError(
-            _("Phone number must start with +251 (e.g., +251911223344)")
+            _("እባክዎ ትክክለኛ የሀገር ኮድ ያለው ስልክ ቁጥር ያስገቡ (ለምሳሌ፦ +251..., +1...)")
         )
     
     # Check against global constant limit

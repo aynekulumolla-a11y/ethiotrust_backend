@@ -5,6 +5,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, status, permissions, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from django.contrib.auth import authenticate
 from django.contrib.auth import update_session_auth_hash
 from rest_framework_simplejwt.tokens import RefreshToken
 from .utils import log_identity_audit
@@ -100,26 +101,29 @@ class AuthViewSet(viewsets.GenericViewSet):
 
     @action(detail=False, methods=['post'], url_path='verify-email')
     def verify_email_otp(self, request):
-        """2. Verify Email OTP - ተጠቃሚውን Active አድርጎ Token ይሰጣል"""
         email = request.data.get('email')
         otp = request.data.get('otp')
         
-        # 1. ማዕከላዊውን verify_and_consume_otp እንጠራለን (ይሄ ራሱ ያረጋግጣል፣ በዚያውም ከካች ያጠፋል)
         if IdentityVerificationService.verify_and_consume_otp(email, otp):
             user = User.objects.filter(email=email).first()
             if not user:
                 return Response({"status": "error", "error": "ተጠቃሚው አልተገኘም።"}, status=404)
 
-            # 2. ተጠቃሚውን Active እናደርጋለን (ምክንያቱም register ሲያደርግ False ነበርና)
+            # --- አዲሱ የደህንነት ፍተሻ ---
+            if user.is_banned:
+                return Response({
+                    "status": "error", 
+                    "error": "ይህ አካውንት በህግ ጥሰት ምክንያት የታገደ ስለሆነ ማግበር አይቻልም።"
+                }, status=status.HTTP_403_FORBIDDEN)
+            # ------------------------
+
             user.is_active = True
             user.save(update_fields=['is_active'])
 
-            # 3. ለተጠቃሚው ወዲያውኑ Token እንሰጠዋለን (Seamless Login)
             refresh = RefreshToken.for_user(user)
-            
             return Response({
                 "status": "success",
-                "message": "ኢሜልዎ በተሳካ ሁኔታ ተረጋግጧል። እንኳን ደህና መጡ!",
+                "message": "ኢሜልዎ ተረጋግጧል።",
                 "user": UserSerializer(user).data,
                 "tokens": {
                     "refresh": str(refresh),
@@ -127,11 +131,7 @@ class AuthViewSet(viewsets.GenericViewSet):
                 }
             }, status=status.HTTP_200_OK)
 
-        # 4. ኮዱ ስህተት ከሆነ ወይም ጊዜው ካለፈ
-        return Response({
-            "status": "error",
-            "error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"
-        }, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"status": "error", "error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"}, status=400)
     
     @action(detail=False, methods=['post'], url_path='social-auth')
     def social_auth(self, request):
@@ -176,19 +176,24 @@ class AuthViewSet(viewsets.GenericViewSet):
     # --- 2. Identity & Profile ---
     @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny])
     def login(self, request):
-        """12. Login - MFA ቼክ የሚያደርግ ሪል ሎጂክ"""
-        phone_number = request.data.get('phone_number')
+        email = request.data.get('email')
         password = request.data.get('password')
         
-        from django.contrib.auth import authenticate
-        user = authenticate(phone_number=phone_number, password=password)
+        user = authenticate(email=email, password=password)
 
         if not user:
-            return Response({"error": "የተሳሳተ ስልክ ቁጥር ወይም የይለፍ ቃል"}, status=401)
+            return Response({"error": "የተሳሳተ email ወይም የይለፍ ቃል"}, status=401)
 
-        # MFA የበራ ከሆነ ቶክን አንሰጥም
+        # --- አዲሱ የደህንነት ፍተሻ (FIX) ---
+        if user.is_banned:
+            log_identity_audit(user, "BANNED_LOGIN_ATTEMPT", "Banned user tried to login.")
+            return Response({
+                "error": "ይህ አካውንት በህግ ጥሰት ምክንያት የታገደ ነው።",
+                "code": "account_banned"
+            }, status=403)
+        # -------------------------------
+
         if user.mfa_enabled:
-            # ኢሜል ከሆነ ኮድ እንልካለን
             if user.mfa_type == 'EMAIL':
                 IdentityVerificationService.send_otp_email(user)
             
@@ -199,23 +204,26 @@ class AuthViewSet(viewsets.GenericViewSet):
                 "message": "እባክዎ ባለሁለት ደረጃ ማረጋገጫ ኮድዎን ያስገቡ።"
             }, status=200)
 
-        # MFA ከሌለ በቀጥታ Token እንሰጣለን
         refresh = RefreshToken.for_user(user)
         return Response({
             "user": UserSerializer(user).data,
             "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)}
         })
+
     @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny], url_path='verify-mfa')
     def verify_mfa(self, request):
-        """13. Verify MFA Code - ኮዱ ትክክል ከሆነ Token ይሰጣል"""
-        phone_number = request.data.get('phone_number') # ተጠቃሚውን ለመለየት
+        email = request.data.get('email')
         code = request.data.get('code')
         
-        user = User.objects.filter(phone_number=phone_number).first()
+        user = User.objects.filter(email=email).first()
         if not user:
             return Response({"error": "ተጠቃሚው አልተገኘም"}, status=404)
 
-        # ProfileService ላይ የሰራነውን verify_mfa_code እንጠራለን
+        # --- እዚህም ጋር ቼክ ማድረግ አለብን (FIX) ---
+        if user.is_banned:
+            return Response({"error": "አካውንቱ የታገደ ስለሆነ መቀጠል አይቻልም።"}, status=403)
+        # ---------------------------------------
+
         is_valid = ProfileService.verify_mfa_code(user, code)
         
         if is_valid:
@@ -224,6 +232,8 @@ class AuthViewSet(viewsets.GenericViewSet):
                 "user": UserSerializer(user).data,
                 "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)}
             })
+        
+        return Response({"error": "የተሳሳተ የማረጋገጫ ኮድ"}, status=400)
         
         return Response({"error": "የተሳሳተ የማረጋገጫ ኮድ"}, status=400)
     @action(detail=False, methods=['get', 'patch'], url_path='me')
@@ -242,15 +252,38 @@ class AuthViewSet(viewsets.GenericViewSet):
 
     @action(detail=False, methods=['post'], url_path='upgrade-fayda')
     def upgrade_to_fayda(self, request):
-        """6. Upgrade to Fayda - ከ IdentityVerificationService.upgrade_to_level_2 ጋር የተጣጣመ"""
+        """6. Upgrade to Fayda - ማንነትን በፋይዳ የማረጋገጫ Endpoint"""
         serializer = FaydaVerificationSerializer(data=request.data)
+        
         if serializer.is_valid():
-            user, msg = IdentityVerificationService.upgrade_to_level_2(
-                user=request.user, 
-                fayda_id=serializer.validated_data['fayda_id']
-            )
-            return Response({"trust_level": user.trust_level, "message": "Verified via Fayda!"})
-        return Response(serializer.errors, status=400)
+            try:
+                # ሰርቪሱን እንጠራለን
+                user, msg = IdentityVerificationService.upgrade_to_level_2(
+                    user=request.user, 
+                    fayda_id=serializer.validated_data['fayda_id']
+                )
+                return Response({
+                    "status": "success",
+                    "trust_level": user.trust_level, 
+                    "message": "ማንነትዎ በፋይዳ በተሳካ ሁኔታ ተረጋግጧል!"
+                }, status=status.HTTP_200_OK)
+
+            except (IdentityError, ServiceUnavailableError) as e:
+                # በሰርቪሱ የተወረወሩ የታወቁ ስህተቶችን መያዝ
+                return Response({
+                    "status": "error",
+                    "error": str(e.detail),
+                    "code": e.code
+                }, status=status.HTTP_400_BAD_REQUEST)
+                
+            except Exception as e:
+                # ያልታሰቡ ስህተቶች ካሉ
+                return Response({
+                    "status": "error",
+                    "error": "የማይታወቅ ስህተት ገጥሟል። እባክዎ ቆይተው ይሞክሩ።"
+                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     # --- 3. Password Recovery ---
     @action(detail=False, methods=['post'], url_path='forgot-password')

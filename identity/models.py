@@ -154,6 +154,25 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel, ActivatableMode
     )
 
     # --- System Access & Security ---
+    # --- System Access & Security (Updated) ---
+    is_active = models.BooleanField(
+        default=False, 
+        help_text="True if email/phone is verified. False for pending registrations."
+    )
+    is_banned = models.BooleanField(
+        default=False, 
+        help_text="Permanent restriction due to fraud or policy violation."
+    )
+    ban_reason = models.TextField(
+        null=True, 
+        blank=True, 
+        help_text="Internal note explaining why the user was banned."
+    )
+    last_login_ip = models.GenericIPAddressField(
+        null=True, 
+        blank=True, 
+        help_text="Stored for fraud detection and auditing."
+    )
     is_staff = models.BooleanField(
         default=False, 
         help_text="Access flag for NGO Admins and Staff dashboards."

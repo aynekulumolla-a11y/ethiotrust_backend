@@ -35,42 +35,49 @@ class IdentityVerificationService:
             cache.delete(cache_key) # ኮዱን 'በላነው' (Single-use)
             return True
         return False
-     
     @staticmethod
     @transaction.atomic
     def register_local_user(user_data):
         email = user_data.get('email')
+        phone = user_data.get('phone_number')
         password = user_data.pop('password', None)
         
-        # 1. መጀመሪያ ተጠቃሚው ቀድሞ መኖሩን በኢሜል እንፈልጋለን
+        # 1. መጀመሪያ ተጠቃሚው መኖሩን እንፈትሻለን
         user = User.objects.filter(email=email).first()
+        
+        # 2. [Security Check] ተጠቃሚው ካለ እና is_banned=True ከሆነ ወዲያውኑ እናቆማለን
+        if user and user.is_banned:
+            log_identity_audit(user, "BANNED_REGISTRATION_ATTEMPT", "Banned user tried to re-register.")
+            raise IdentityError(
+                detail="ይህ አካውንት በህግ ጥሰት ምክንያት የታገደ ነው። አዲስ ምዝገባ አይፈቀድም።", 
+                code="account_banned"
+            )
 
+        # 3. ተጠቃሚው ካለ ግን ገና ካልጸደቀ (is_active=False) መረጃውን እናድሳለን
         if user:
-            # 2. ተጠቃሚው ካለ ግን ገና Active ካልሆነ (ያልተረጋገጠ)
             if not user.is_active:
-                # መረጃውን እናድሳለን (ምናልባት ስሙን ወይም ፓስወርዱን ቀይሮ ከሆነ)
                 for attr, value in user_data.items():
                     setattr(user, attr, value)
                 if password:
                     user.set_password(password)
                 user.save()
             else:
-                # ተጠቃሚው ቀድሞውኑ Active ከሆነ (Register አድርጎ የጨረሰ)
-                raise IdentityError(detail="ይህ ኢሜል ቀድሞ ተመዝግቧል። እባክዎ ይግቡ።", code="email_exists")
+                # ቀድሞ Active ሆኖ ካለ (Already Registered)
+                raise IdentityError(
+                    detail="ይህ ኢሜል ቀድሞ ተመዝግቧል።", 
+                    code="email_exists"
+                )
         else:
-            # 3. ጨርሶ ከሌለ አዲስ እንፈጥራለን
-            user = User.objects.create(is_active=False, **user_data)
+            # 4. ጨርሶ ከሌለ አዲስ እንፈጥራለን
+            user = User.objects.create(is_active=False, is_banned=False, **user_data)
             if password:
                 user.set_password(password)
-            else:
-                user.set_unusable_password()
             user.save()
 
-        # 4. ሁልጊዜ OTP እንልካለን (ለአዲስም ሆነ ለነበረው)
+        # 5. OTP መላክ
         IdentityVerificationService.send_otp_email(user)
-            
-        log_identity_audit(user, "LOCAL_REGISTRATION", "Registration/Resend attempt. OTP triggered.")
         return user
+   
     @staticmethod
     def send_otp_email(user):
         """
@@ -92,14 +99,7 @@ class IdentityVerificationService:
         )
         return True
 
-    @staticmethod
-    def check_donation_eligibility(user, amount):
-        if amount > C.LIMITS['L1_MAX_DONATION_ETB'] and user.trust_level < C.TRUST_LEVELS['VERIFIED']:
-            raise IdentityError(
-                detail=f"ከ {C.LIMITS['L1_MAX_DONATION_ETB']} ብር በላይ ለመለገስ በፋይዳ መታወቂያ መረጋገጥ አለብዎት።",
-                code="kyc_level_2_required"
-            )
-        return True, "Eligible"
+
 
     @staticmethod
     def can_create_campaign(user):
@@ -206,17 +206,9 @@ class SocialAuthService:
         except Exception as e:
             logger.error(f"Social Verification Error: {str(e)}")
         return None
-
     @staticmethod
     @transaction.atomic
     def register_or_login_social(provider, token):
-        """
-        አሁን በቀጥታ 'token' ይቀበላል። ሰርቪሱ ራሱ አረጋግጦ (Verify) ምዝገባውን ያከናውናል፦
-        1. Token Verification
-        2. Account Linking (Conflict Resolution)
-        3. New User Creation
-        """
-        # 1. መጀመሪያ Token-ኑን እዚሁ እናረጋግጣለን
         profile_data = SocialAuthService.verify_social_token(provider, token)
         if not profile_data:
             raise IdentityError(detail="የሶሻል ማረጋገጫው አልተሳካም።", code="invalid_social_token")
@@ -225,42 +217,47 @@ class SocialAuthService:
         email = profile_data.get('email')
         full_name = profile_data.get('full_name') or "Social User"
 
-        # 2. በሶሻል መታወቂያው ካለ እንፈልጋለን
+        # 1. መጀመሪያ በሶሻል መታወቂያው ወይም በኢሜሉ ተጠቃሚውን መፈለግ
         user = User.objects.filter(social_id=social_id, auth_provider=provider).first()
 
-        if not user:
-            # 3. በሶሻል የለም ግን በኢሜል ካለ (Linking Logic)
-            if email and User.objects.filter(email=email).exists():
-                user = User.objects.get(email=email)
+        if not user and email:
+            user = User.objects.filter(email=email).first()
 
-                # አካውንቱ የታገደ ከሆነ እዚህ ጋር እናቆማለን
-                if not user.is_active:
-                    raise IdentityError(detail="ይህ አካውንት ታግዷል።", code="account_deactivated")
+        # 2. --- FIXED: SECURITY CHECK (BAN STATUS) ---
+        if user and user.is_banned:
+            log_identity_audit(user, "BANNED_SOCIAL_LOGIN_ATTEMPT", f"Banned user tried to login via {provider}")
+            raise IdentityError(
+                detail="ይህ አካውንት በህግ ጥሰት ምክንያት የታገደ ነው።", 
+                code="account_banned"
+            )
 
+        # 3. አካውንት የማገናኘት ስራ (Linking Logic)
+        if user:
+            if not user.social_id: # በኢሜል ተገኝቶ ሶሻል አይዲው ካልተመዘገበ
                 user.social_id = social_id
                 user.auth_provider = provider
-                user.save(update_fields=['social_id', 'auth_provider'])
+                # --- FIXED: SOCIAL ተጠቃሚ ወዲያውኑ Active መሆን አለበት ---
+                user.is_active = True 
+                user.save(update_fields=['social_id', 'auth_provider', 'is_active'])
                 log_identity_audit(user, "SOCIAL_LINKING", f"Linked {provider} to existing account.")
-            
-            else:
-                # 4. ጨርሶ ከሌለ አዲስ እንፈጥራለን
-                user = User.objects.create(
-                    full_name=full_name,
-                    email=email,
-                    social_id=social_id,
-                    auth_provider=provider,
-                    trust_level=C.TRUST_LEVELS['BASIC'],
-                    is_staff=False 
-                )
-                user.set_unusable_password() 
-                user.save()
-                log_identity_audit(user, "SOCIAL_REGISTRATION", f"User joined via {provider}.")
+        else:
+            # 4. --- FIXED: አዲስ ተጠቃሚ በሶሻል ሲመጣ ---
+            user = User.objects.create(
+                full_name=full_name,
+                email=email,
+                social_id=social_id,
+                auth_provider=provider,
+                is_active=True, # ሶሻል ስለሆነ OTP አያስፈልገውም
+                is_banned=False,
+                trust_level=C.TRUST_LEVELS['BASIC']
+            )
+            user.set_unusable_password() 
+            user.save()
+            log_identity_audit(user, "SOCIAL_REGISTRATION", f"User joined via {provider}.")
 
-        # 5. መጨረሻ ላይ ሁልጊዜ Active መሆኑን ቼክ እናደርጋለን
-        if not user.is_active:
-             raise IdentityError(detail="ይህ አካውንት ዝግ ነው።", code="account_disabled")
-             
         return user
+
+   
 
 class ProfileService:
     """Handles User-driven security settings with Staff Policy Enforcement."""
@@ -696,30 +693,39 @@ class ReputationService:
                 code="unauthorized_reporting"
             )
 
-        # 2. ብላክሊስት መመዝገብ
+        # 2. በ NGO_BLACKLIST ሰንጠረዥ ማስረጃውን መመዝገብ
         NGOBlacklist.objects.get_or_create(
             ngo=reviewer.ngo,
             user=target_user,
             defaults={'reason': reason, 'reviewer': reviewer}
         )
 
+        # 3. ልዩ የሆኑ NGOዎችን ቁጥር መቁጠር (Distinct NGOs)
         blacklist_count = NGOBlacklist.objects.filter(user=target_user).values('ngo').distinct().count()
 
-        # 3. Global Ban Logic (ከ 3 በላይ NGOዎች ሪፖርት ካደረጉ)
+        # 4. Global Ban Logic (ከ 3 በላይ NGOዎች ሪፖርት ካደረጉ)
         if blacklist_count >= 3:
-            target_user.is_active = False
-            target_user.save(update_fields=['is_active'])
+            # --- ዋናው ለውጥ እዚህ ጋር ነው ---
+            target_user.is_banned = True  # እንደ ወንጀለኛ ታግዷል
+            target_user.is_active = False # ወደ ሲስተሙ እንዳይገባ ተዘግቷል
+            target_user.ban_reason = f"Automated Ban: Flagged by {blacklist_count} separate NGOs."
+            target_user.save(update_fields=['is_banned', 'is_active', 'ban_reason'])
             
+            # 5. Fayda Blacklist መመዝገብ (ካለው)
             if target_user.fayda_status:
-                fayda_val = getattr(target_user, 'fayda_id_hash', f"UNKNOWN_{target_user.user_id}")
+                # ማሳሰቢያ፡ fayda_id በ hash ተደርጎ መቀመጥ አለበት
+                import hashlib
+                f_id = getattr(target_user, 'fayda_id', str(target_user.user_id))
+                fayda_hash = hashlib.sha256(f_id.encode()).hexdigest()
+
                 GlobalFaydaBlacklist.objects.get_or_create(
-                    fayda_id_hash=fayda_val,
+                    fayda_id_hash=fayda_hash,
                     defaults={
-                        'reason': f"Automated Ban: Flagged by {blacklist_count} separate NGOs.", 
+                        'reason': target_user.ban_reason, 
                         'original_user': target_user
                     }
                 )
             
-            log_identity_audit(target_user, "GLOBAL_BAN_EXECUTED", f"User deactivated after {blacklist_count} reports.")
+            log_identity_audit(target_user, "GLOBAL_BAN_EXECUTED", f"User permanently banned after {blacklist_count} reports.")
             
         return blacklist_count
