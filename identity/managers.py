@@ -2,67 +2,61 @@ from django.contrib.auth.models import BaseUserManager
 
 class MyManager(BaseUserManager):
     """
-    Custom manager for the EthioTrust Platform (Section 3.4.2.1).
-    Handles identity creation for Donors, Campaigners, NGO Staff, and Super Admins.
+    Custom manager for the EthioTrust Platform.
+    ኢሜልን እንደ ዋና መታወቂያ (Primary Identifier) ይጠቀማል።
     """
 
-    def create_user(self, phone_number=None, email=None, password=None, **extra_fields):
+    def create_user(self, email, password=None, phone_number=None, **extra_fields):
         """
-        Creates a basic user (Level 1). 
-        Password hashing is handled by user.set_password().
+        መደበኛ ተጠቃሚ ለመፍጠር።
         """
-        if not phone_number and not email:
-            raise ValueError('The User must have either a phone number or an email address')
-
-        if email:
-            email = self.normalize_email(email)
-
-        # Default values for all new registrations (Section 1.4)
-        extra_fields.setdefault('trust_level', 1) # Level 1: Registered
-        extra_fields.setdefault('fayda_status', False)
-        extra_fields.setdefault('is_active', True)
+        if not email:
+            raise ValueError('ተጠቃሚው የግዴታ ኢሜል ሊኖረው ይገባል።')
+        
+        email = self.normalize_email(email)
+        
+        # ነባሪ እሴቶች (Section 1.4)
+        extra_fields.setdefault('trust_level', 1)
+        extra_fields.setdefault('is_active', True) # በዴቨሎፕመንት ጊዜ እንዲቀልህ True አድርገው
 
         user = self.model(
-            phone_number=phone_number,
             email=email,
+            phone_number=phone_number,
             **extra_fields
         )
 
         if password:
-            user.set_password(password) # Password Hashing happens here
+            user.set_password(password)
         else:
-            user.set_unusable_password() # For Social/OAuth logins
+            user.set_unusable_password()
 
         user.save(using=self._db)
         return user
 
-    def create_superuser(self, phone_number, password=None, **extra_fields):
+    def create_superuser(self, email, password=None, **extra_fields):
         """
-        Creates a Platform Admin. 
-        Superusers are verified by default (Level 2).
+        Platform Super Admin ለመፍጠር (በኢሜል ይጠቀማል)።
         """
         extra_fields.setdefault('is_staff', True)
         extra_fields.setdefault('is_superuser', True)
-        extra_fields.setdefault('trust_level', 2) # Level 2: Verified
+        extra_fields.setdefault('trust_level', 2) # Superuser Level 2 ነው
 
         if extra_fields.get('is_staff') is not True:
             raise ValueError('Superuser must have is_staff=True.')
         if extra_fields.get('is_superuser') is not True:
             raise ValueError('Superuser must have is_superuser=True.')
 
-        return self.create_user(phone_number=phone_number, password=password, **extra_fields)
+        # እዚህ ጋር phone_number ሳይሆን email መጀመሪያ መግባት አለበት
+        return self.create_user(email=email, password=password, **extra_fields)
 
-    def create_ngo_user(self, phone_number, email, password, **extra_fields):
+    def create_ngo_user(self, email, password, **extra_fields):
         """
-        Helper method for creating NGO Staff/Admins.
-        NGO staff are verified entities (Level 2) and have staff access.
+        NGO Staff/Admins ለመፍጠር።
         """
-        # NGO Admins represent the institution, so they are pre-verified.
-        extra_fields.setdefault('trust_level', 2) # Level 2: Verified
-        extra_fields.setdefault('is_staff', True) # Required to access NGO dashboards
+        extra_fields.setdefault('trust_level', 2)
+        extra_fields.setdefault('is_staff', True)
         
         return self.create_user(
-            phone_number=phone_number, 
             email=email, 
             password=password, 
             **extra_fields

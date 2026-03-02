@@ -2,26 +2,55 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from .models import User, NGO, NGOStaff, Permission, UserPermission, NGOBlacklist, GlobalFaydaBlacklist
 
+
+from django import forms
+from django.contrib.auth.forms import UserCreationForm, UserChangeForm
+
+# 1. አዲስ ተጠቃሚ ለመፍጠር የሚያገለግል ፎርም (username ን ያስቀራል)
+# admin.py ላይ ያለውን ፎርም እንዲህ ቀይረው
+class MyUserCreationForm(forms.ModelForm):
+    class Meta:
+        model = User
+        fields = ("email", "full_name", "phone_number", "password")
+
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        # ፓስዎርዱን hash ለማድረግ የግዴታ ይሄ ያስፈልጋል
+        user.set_password(self.cleaned_data["password"])
+        if commit:
+            user.save()
+        return user
+# 2. የተጠቃሚ መረጃ ለማስተካከል የሚያገለግል ፎርም
+class MyUserChangeForm(UserChangeForm):
+    class Meta:
+        model = User
+        fields = ("email",)
+
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    """
-    የተጠቃሚዎችን መረጃ እና የትረስት ሌቭል (Trust Level) መቆጣጠሪያ።
-    """
-    # በዝርዝር ገጽ ላይ የሚታዩ ፊልዶች
-    list_display = ('phone_number', 'full_name', 'trust_level', 'fayda_status', 'is_staff', 'ngo', 'created_at')
-    # በስተቀኝ በኩል ማጣሪያ (Filter)
+    # እዚህ ጋር None ከማለት ይልቅ አዲሶቹን ፎርሞች እንሰጠዋለን
+    form = MyUserChangeForm
+    add_form = MyUserCreationForm
+
+    list_display = ('email', 'full_name', 'phone_number', 'trust_level', 'is_staff', 'ngo', 'created_at')
+    # ... ሌላው በሙሉ ቅድም በጻፍነው ይቀጥላል ...
     list_filter = ('trust_level', 'fayda_status', 'is_staff', 'is_superuser', 'auth_provider')
-    # መፈለጊያ
-    search_fields = ('phone_number', 'full_name', 'email')
+    search_fields = ('email', 'phone_number', 'full_name')
     ordering = ('-created_at',)
 
-    # ፎርሙ ላይ የሚታዩ ክፍሎች
     fieldsets = (
-        ('Identity', {'fields': ('phone_number', 'password', 'full_name', 'email', 'auth_provider')}),
+        ('Identity', {'fields': ('email', 'password', 'full_name', 'phone_number', 'auth_provider')}),
         ('Verification Status', {'fields': ('trust_level', 'fayda_status', 'ngo')}),
         ('Security & MFA', {'fields': ('mfa_enabled', 'mfa_type', 'is_active')}),
         ('Permissions', {'fields': ('is_staff', 'is_superuser', 'groups', 'user_permissions')}),
         ('Timestamps', {'fields': ('created_at', 'updated_at')}),
+    )
+
+    add_fieldsets = (
+        (None, {
+            'classes': ('wide',),
+            'fields': ('email', 'password', 'full_name', 'phone_number', 'is_staff', 'is_active'),
+        }),
     )
     readonly_fields = ('created_at', 'updated_at')
 

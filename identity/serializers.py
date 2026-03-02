@@ -1,7 +1,8 @@
 from rest_framework import serializers
 from django.utils import timezone
 from .models import NGO, NGOStaff, Permission, UserPermission
-from .services import IdentityVerificationService
+from .services import IdentityVerificationService,NGOService
+
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -38,16 +39,15 @@ class NGOSerializer(serializers.ModelSerializer):
     # --- Identity Lookup & Validation ---
     # Look up the Head Admin by phone number instead of internal database ID
     admin_user = serializers.SlugRelatedField(
-        slug_field='phone_number',
+        slug_field='email',  # <--- እዚህ ጋር ነው ለውጡ
         queryset=User.objects.all(),
-        help_text="Identify the NGO Head Admin using their registered phone number."
+        help_text="የ NGOውን ዋና አስተዳዳሪ በተመዘገበበት ኢሜል ይለዩት።"
     )
-
     # Slug reference for sector categories (e.g., 'Medical', 'Education')
     supported_sectors = serializers.SlugRelatedField(
         many=True,
         queryset=CampaignCategory.objects.all(),
-        slug_field='category_name'
+        slug_field='name'
     )
 
     class Meta:
@@ -90,7 +90,6 @@ class NGOSerializer(serializers.ModelSerializer):
         Triggers the NGOService to handle complex multi-table creation 
         and staff role elevation in a single transaction.
         """
-        from .services import NGOService
         onboarded_by = self.context['request'].user
         return NGOService.onboard_ngo(onboarded_by, validated_data)
 class UserSerializer(serializers.ModelSerializer):
@@ -200,8 +199,8 @@ class NGOStaffSerializer(serializers.ModelSerializer):
     """
     user = serializers.SlugRelatedField(
         queryset=User.objects.all(),
-        slug_field='phone_number',
-        help_text="ሰራተኛ ሆኖ የሚመደበው ሰው የተመዘገበ ስልክ ቁጥር።"
+        slug_field='email',
+        help_text="ሰራተኛ ሆኖ የሚመደበው ሰው በሲስተሙ ላይ የተመዘገበበት ኢሜል አድራሻ።"
     )
     
     staff_id = serializers.ReadOnlyField()

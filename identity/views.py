@@ -1,5 +1,6 @@
 import logging
 from django.db import transaction
+from .schemas import *
 from django.conf import settings
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, status, permissions, filters
@@ -74,6 +75,9 @@ class AuthViewSet(viewsets.GenericViewSet):
         return [permissions.IsAuthenticated(), IsIdentityClean()]
 
     # --- 1. Registration & Verification ---
+    
+    
+    @REGISTER_SCHEMA
     @action(detail=False, methods=['post'])
     def register(self, request):
         """1. Register (Local) - መጀመሪያ አካውንት ይፈጥራል፣ ግን Token አይሰጥም"""
@@ -98,7 +102,8 @@ class AuthViewSet(viewsets.GenericViewSet):
             }, status=status.HTTP_201_CREATED)
             
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
+    
+    @VERIFY_EMAIL_SCHEMA
     @action(detail=False, methods=['post'], url_path='verify-email')
     def verify_email_otp(self, request):
         email = request.data.get('email')
@@ -133,6 +138,9 @@ class AuthViewSet(viewsets.GenericViewSet):
 
         return Response({"status": "error", "error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"}, status=400)
     
+    
+    
+    @SOCIAL_AUTH_SCHEMA
     @action(detail=False, methods=['post'], url_path='social-auth')
     def social_auth(self, request):
         """
@@ -173,7 +181,8 @@ class AuthViewSet(viewsets.GenericViewSet):
             # ሌሎች ያልተጠበቁ ስህተቶች
             logger.error(f"Unexpected Social Auth Error: {str(e)}")
             return Response({"error": "An unexpected error occurred during social authentication."}, status=500)
-    # --- 2. Identity & Profile ---
+    
+    @LOGIN_SCHEMA
     @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny])
     def login(self, request):
         email = request.data.get('email')
@@ -210,6 +219,7 @@ class AuthViewSet(viewsets.GenericViewSet):
             "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)}
         })
 
+    @VERIFY_MFA_SCHEMA
     @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny], url_path='verify-mfa')
     def verify_mfa(self, request):
         email = request.data.get('email')
@@ -236,6 +246,7 @@ class AuthViewSet(viewsets.GenericViewSet):
         return Response({"error": "የተሳሳተ የማረጋገጫ ኮድ"}, status=400)
         
         return Response({"error": "የተሳሳተ የማረጋገጫ ኮድ"}, status=400)
+    @MANAGE_PROFILE_SCHEMA
     @action(detail=False, methods=['get', 'patch'], url_path='me')
     def manage_profile(self, request):
         """4 & 5. My Status (GET) & Update Profile (PATCH)"""
@@ -250,6 +261,7 @@ class AuthViewSet(viewsets.GenericViewSet):
         serializer = self.get_serializer(user)
         return Response(serializer.data)
 
+    @UPGRADE_FAYDA_SCHEMA
     @action(detail=False, methods=['post'], url_path='upgrade-fayda')
     def upgrade_to_fayda(self, request):
         """6. Upgrade to Fayda - ማንነትን በፋይዳ የማረጋገጫ Endpoint"""
@@ -286,6 +298,7 @@ class AuthViewSet(viewsets.GenericViewSet):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     # --- 3. Password Recovery ---
+    @FORGOT_PASSWORD_SCHEMA
     @action(detail=False, methods=['post'], url_path='forgot-password')
     def forgot_password(self, request):
         """7. Forgot Password - IdentityVerificationService.send_otp_emailን ይጠራል"""
@@ -296,6 +309,7 @@ class AuthViewSet(viewsets.GenericViewSet):
             return Response({"message": "የማረጋገጫ ኮድ ወደ ኢሜልዎ ተልኳል።"})
         return Response({"error": "ኢሜሉ አልተገኘም"}, status=404)
 
+    @RESET_PASSWORD_SCHEMA
     @action(detail=False, methods=['post'], url_path='reset-password')
     def reset_password(self, request):
         """8. Reset Password - (ኮዱን አረጋግጦ ወዲያውኑ ያጠፋል)"""
@@ -329,6 +343,7 @@ class AuthViewSet(viewsets.GenericViewSet):
         }, status=400)
 
     # --- 4. Security & Sessions ---
+    @CHANGE_PASSWORD_SCHEMA
     @action(detail=False, methods=['post'], url_path='change-password')
     def change_password(self, request):
         """9. Change Password (Authenticated User)"""
@@ -341,6 +356,7 @@ class AuthViewSet(viewsets.GenericViewSet):
         return Response({"message": "የይለፍ ቃልዎ ተቀይሯል።"})
 
     
+    @TOGGLE_MFA_SCHEMA
     @action(detail=False, methods=['post'], url_path='toggle-mfa')
     def toggle_mfa(self, request):
         enable = request.data.get('enable', True)
@@ -403,6 +419,7 @@ class AuthViewSet(viewsets.GenericViewSet):
                 {"status": "error", "error": "የማይታወቅ ስህተት ገጥሟል።"}, 
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+    @CONFIRM_MFA_SETUP_SCHEMA
     @action(detail=False, methods=['post'], url_path='confirm-mfa-setup')
     def confirm_mfa_setup(self, request):
         """
@@ -432,6 +449,8 @@ class AuthViewSet(viewsets.GenericViewSet):
             "error": message,
             "code": "invalid_verification_code"
         }, status=status.HTTP_400_BAD_REQUEST)
+    @LOGOUT_SCHEMA
+    @action(detail=False, methods=['post'])
     @action(detail=False, methods=['post'])
     def logout(self, request):
         """11. Logout - Blacklist Refresh Token"""
@@ -440,8 +459,7 @@ class AuthViewSet(viewsets.GenericViewSet):
             token.blacklist()
             return Response({"message": "በሰላም ወጥተዋል።"}, status=205)
         except: return Response({"error": "Invalid Token"}, status=400)
-
-   
+@extend_schema_view(**ADMIN_NGO_VIEWSET_SCHEMAS)
 class AdminIAMViewSet(viewsets.ModelViewSet):
     """
     SYSTEM ADMIN MODULE (SRS 3.4.2.2):
@@ -471,6 +489,7 @@ class AdminIAMViewSet(viewsets.ModelViewSet):
     # ==========================================
     
 
+    @FORCE_COMPLIANCE_SCHEMA
     @action(detail=False, methods=['post'], url_path='run-compliance-check')
     def force_compliance_check(self, request):
         """
@@ -490,6 +509,7 @@ class AdminIAMViewSet(viewsets.ModelViewSet):
     # ==========================================
     # 3. Governance & Control (ቁጥጥር)
     # ==========================================
+    @TOGGLE_NGO_LOCK_SCHEMA
     @action(detail=True, methods=['post'], url_path='toggle-lock')
     def toggle_ngo_lock(self, request, pk=None):
         """
@@ -516,12 +536,14 @@ class AdminIAMViewSet(viewsets.ModelViewSet):
             "status": "Updated Successfully"
         }, status=status.HTTP_200_OK)
 
+    @NGO_AUDIT_TRAIL_SCHEMA
     @action(detail=True, methods=['get'], url_path='audit-trail')
     def get_ngo_audit_trail(self, request, pk=None):
         """የአንድን NGO ታሪክ (ምዝገባ፣ እገዳ፣ የሰራተኛ ለውጥ) ማያ Endpoint።"""
         ngo = self.get_object()
         # እዚህ ጋር ከ AuditLog ሞዴል ዳታውን ማምጣት ይቻላል (ወደፊት የሚሰራ)
         return Response({"message": f"Audit trail for {ngo.ngo_name} is under development."})
+@extend_schema_view(**NGO_STAFF_VIEWSET_SCHEMAS)
 class NGOStaffViewSet(viewsets.ModelViewSet):
     """
     IAM Module: NGO Workforce & Governance (SRS 3.4.2.3).
@@ -577,6 +599,7 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
         instance.delete()
 
     # --- 2. PBAC (Access Control) ---
+    @GRANT_ACCESS_SCHEMA
     @action(detail=True, methods=['post'], url_path='grant-access')
     def grant_access(self, request, pk=None):
         staff_member = self.get_object()
@@ -587,6 +610,7 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
         return Response(serializer.errors, status=400)
 
     # --- 3. Reputation & Pardon (The Admin Power) ---
+    @BLACKLIST_USER_SCHEMA
     @action(detail=False, methods=['post'], url_path='blacklist-user')
     def blacklist_user(self, request):
         """አድሚኑ በይፋ አንድን ተጠቃሚ ድርጅቱ እንዳያስተናግደው ማገጃ።"""
@@ -601,6 +625,7 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
             return Response({"message": "ተጠቃሚው በድርጅቱ ስም ታግዷል።"})
         return Response(serializer.errors, status=400)
 
+    @PARDON_USER_SCHEMA
     @action(detail=False, methods=['post'], url_path='pardon-user')
     def pardon_user(self, request):
         """
@@ -621,6 +646,7 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
         return Response(serializer.errors, status=400)
 
     # --- 4. NGO Info ---
+    @MANAGE_NGO_SCHEMA
     @action(detail=False, methods=['get', 'patch'], url_path='my-ngo')
     def manage_ngo(self, request):
         ngo = request.user.ngo
@@ -632,6 +658,7 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
             return Response(serializer.errors, status=400)
         return Response(self.get_serializer(ngo).data)
 
+@extend_schema_view(**REPUTATION_VIEWSET_SCHEMAS)
 class ReputationViewSet(viewsets.GenericViewSet):
     """
     IAM Module: Reputation & Trust Management (SRS 3.4.1).
