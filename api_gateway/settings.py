@@ -42,6 +42,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
 
     # Third-Party Apps
+    'drf_spectacular',
     'django_otp',
     'django_otp.plugins.otp_totp',
     'rest_framework',
@@ -107,22 +108,28 @@ DATABASES = {
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-       
-       'rest_framework_simplejwt.authentication.JWTAuthentication',
-        
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle'
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '30/day',      # ላልገቡ ተጠቃሚዎች
-        'user': '1000/day',    # ለገቡ ተጠቃሚዎች
-        'burst': '10/minute',  # ለፈጣን ሙከራዎች መከላከያ
-    }
+        'anon': '30/day',
+        'user': '1000/day',
+        'burst': '10/minute',
+        'auth_attempt': '5/minute',
+    },
+    'DEFAULT_FILTER_BACKENDS': [
+        'django_filters.rest_framework.DjangoFilterBackend',
+        'rest_framework.filters.SearchFilter',
+        'rest_framework.filters.OrderingFilter',
+    ],
 }
 
 
@@ -203,6 +210,40 @@ GOOGLE_CLIENT_ID = config('GOOGLE_CLIENT_ID')
 GOOGLE_CLIENT_SECRET = config('GOOGLE_CLIENT_SECRET')
 FACEBOOK_APP_ID = config('FACEBOOK_APP_ID')
 FACEBOOK_APP_SECRET = config('FACEBOOK_APP_SECRET')
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'EthioTrust Platform API 🇪🇹',
+    'DESCRIPTION': (
+        '## EthioTrust Backend Service\n'
+        'ይህ API የ EthioTrust ፕላትፎርም ዋና የጀርባ አጥንት ነው።\n\n'
+        '### 🔑 Authentication\n'
+        'አብዛኛዎቹ Endpoints የ **JWT Bearer Token** ይፈልጋሉ። '
+        'መጀመሪያ `/auth/login/` ላይ ገብተው Token ካገኙ በኋላ "Authorize" የሚለውን ቁልፍ ይጠቀሙ።'
+    ),
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_PATCH': True,
+    
+    # Swagger UI ገጽታን ዘመናዊ ለማድረግ (Professional Layout)
+    'SWAGGER_UI_SETTINGS': {
+        'deepLinking': True,
+        'persistAuthorization': True, # ገጹን ሪፍሬሽ ሲያደርጉ የገቡት Token እንዳይጠፋ
+        'displayOperationId': False,
+        'defaultModelsExpandDepth': 1,
+        'defaultModelExpandDepth': 1,
+        'filter': True, # Endpoints-ችን በስም መፈለጊያ (Search bar) እንዲኖር
+    },
+    
+    'SECURITY': [{'jwtAuth': []}],
+    'APPEND_COMPONENTS': {
+        "securitySchemes": {
+            "jwtAuth": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "JWT",
+            }
+        }
+    },
+}
 
     
    

@@ -1,5 +1,12 @@
 from django.db import models
+
 class CampaignCategory(models.Model):
-    name = models.CharField(max_length=100)
+    # በ Serializer ላይ 'slug_field=name' ስላልን እዚህም 'name' መሆኑ ትክክል ነው
+    name = models.CharField(max_length=100, unique=True)
+
     class Meta:
-        managed = True # ወይም False ማድረግ ትችላለህ ለጊዜው
+        db_table = 'campaign_category'
+        verbose_name_plural = "Campaign Categories"
+
+    def __str__(self):
+        return self.name
