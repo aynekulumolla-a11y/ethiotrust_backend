@@ -33,4 +33,4 @@ RUN chmod +x /app/entrypoint.sh
 ENTRYPOINT ["/app/entrypoint.sh"]
 
 # 9. Default command to run the server
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+CMD ["gunicorn", "api_gateway.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3"]

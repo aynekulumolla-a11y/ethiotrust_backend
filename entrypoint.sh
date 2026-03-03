@@ -1,18 +1,20 @@
 #!/bin/sh
 
-# Wait for PostgreSQL to be ready before starting the app
-echo "Waiting for postgres..."
+# ዳታቤዙ RDS ወይም ሌላ ውጫዊ ዳታቤዝ ከሆነ 'nc' (netcat) መጠበቁን እንዲዘለው እናደርጋለን
+if [ "$DB_HOST" = "db" ]; then
+  echo "Waiting for local postgres container..."
+  while ! nc -z db 5432; do
+    sleep 0.1
+  done
+  echo "Local PostgreSQL started"
+else
+  echo "Using remote database ($DB_HOST)... skipping local wait."
+fi
 
-while ! nc -z db 5432; do
-  sleep 0.1
-done
-
-echo "PostgreSQL started"
-
-# Run database migrations automatically
+# የዳታቤዝ ማይግሬሽን በራሱ እንዲያደርግ
 echo "Applying database migrations..."
 python manage.py migrate --noinput
 
-# Start the main application (Django development server)
+# ሰርቨሩን ያስነሳል
 echo "Starting server..."
 exec "$@"

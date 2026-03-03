@@ -1,6 +1,7 @@
 version: '3.8'
 
 services:
+  # 1. Database Service (ለ Local ዴቨሎፕመንት ብቻ የሚያገለግል)
   db:
     image: postgres:15
     container_name: ethiotrust_db_container
@@ -18,10 +19,11 @@ services:
       timeout: 5s
       retries: 5
 
+  # 2. Django Web Application Service
   web:
     build: .
+    image: aynekulu/ethiotrust-backend:latest
     container_name: ethiotrust_web_container
-   
     working_dir: /app
     command: python manage.py runserver 0.0.0.0:8000
     volumes:
@@ -29,13 +31,21 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgres://ethiotrust_admin:ethiotrust_pass@db:5432/ethiotrust_db
-      - DEBUG=1
-      - SECRET_KEY=django-insecure-development-key-change-this-in-production
+      # ሰርቨር ላይ በ .env ውስጥ ያለውን DATABASE_URL ካገኘ ቅድሚያ ይሰጠዋል
+      - DATABASE_URL=${DATABASE_URL:-postgres://ethiotrust_admin:ethiotrust_pass@db:5432/ethiotrust_db}
+      - DEBUG=${DEBUG:-1}
+      - SECRET_KEY=${SECRET_KEY:-django-insecure-development-key}
       - PYTHONPATH=/app
+      # ሌሎች RDS መረጃዎችንም እንደ አማራጭ እንዲቀበል
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
     depends_on:
       db:
         condition: service_healthy
+        required: false # ሰርቨር ላይ RDS ስንጠቀም 'db' ኮንቴይነር ባይኖርም እንዳይቆም
 
 volumes:
   postgres_data:

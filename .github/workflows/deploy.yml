@@ -1,0 +1,52 @@
+name: Deploy EthioTrust Backend
+
+on:
+  push:
+    branches: [ develop ] # በ develop ብራንች ላይ push ሲደረግ ብቻ ይነሳል
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v2
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and Push Docker Image
+        run: |
+          # ኢሜጁን መገንባት (Build)
+          docker build -t aynekulu/ethiotrust-backend:latest .
+          # ኢሜጁን ወደ Docker Hub መላክ (Push)
+          docker push aynekulu/ethiotrust-backend:latest
+
+  deploy:
+    needs: build-and-push # ግንባታው ሲሳካ ብቻ ወደ ሰርቨር ይሄዳል
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to EC2 via SSH
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USERNAME }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            # በሰርቨርህ ላይ ፕሮጀክቱ ወዳለበት ፎልደር መግባት
+            # ማሳሰቢያ፡ ፎልደሩ 'ethiotrust_backend' ከሆነ እሱን ተጠቀም
+            cd ~/ethiotrust_backend || cd ~/projects/web/backend/ethiotrust_backend
+            
+            # አዲሱን የ GitHub ኮድ መሳብ (ለ Docker Compose ፋይል ለውጥ ካለ)
+            git pull origin develop
+            
+            # አዲሱን የ Docker Image ከ Docker Hub ማውረድ
+            docker compose pull
+            
+            # ኮንቴይነሮቹን በአዲሱ ኢሜጅ ማስነሳት
+            docker compose up -d
+            
+            # የዳታቤዝ ማይግሬሽን ማካሄድ
+            docker compose exec -T web python manage.py migrate --noinput
