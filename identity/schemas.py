@@ -1,4 +1,4 @@
-from drf_spectacular.utils import extend_schema,extend_schema_view
+from drf_spectacular.utils import extend_schema,extend_schema_view,OpenApiParameter, OpenApiExample
 from .serializers import UserSerializer, FaydaVerificationSerializer
 from .serializers import UserBlacklistSerializer
 
@@ -59,7 +59,34 @@ VERIFY_EMAIL_SCHEMA = extend_schema(
     },
     tags=['Authentication']
 )
-
+RESEND_OTP_SCHEMA = extend_schema(
+    summary="Resend Email OTP",
+    description="ተጠቃሚው ኮድ ካልደረሰው በኢሜሉ አማካኝነት አዲስ ኮድ እንዲላክለት ይጠይቃል።",
+    request={
+        "application/json": {
+            "type": "object",
+            "properties": {
+                "email": {"type": "string", "format": "email", "example": "user@example.com"}
+            },
+            "required": ["email"]
+        }
+    },
+    responses={
+        200: OpenApiExample(
+            "Success Response",
+            value={"status": "success", "message": "አዲስ የማረጋገጫ ኮድ ወደ ኢሜልዎ ተልኳል።"}
+        ),
+        400: OpenApiExample(
+            "Error Response",
+            value={"error": "ኢሜል ማስገባት ግዴታ ነው።"}
+        ),
+        404: OpenApiExample(
+            "Not Found",
+            value={"error": "ተጠቃሚው አልተገኘም።"}
+        )
+    },
+    tags=["Authentication"]
+)
 SOCIAL_AUTH_SCHEMA = extend_schema(
     summary="የሶሻል ሚዲያ መግቢያ (Social Auth)",
     description="በ Google ወይም በ Facebook በኩል ለመግባት ያገለግላል።",

@@ -58,6 +58,7 @@ class AuthViewSet(viewsets.GenericViewSet):
             'register', 
             'social_auth', 
             'verify_email_otp', 
+            'resend_otp',
             'forgot_password', 
             'reset_password',
             'login',      # <--- ይሄ ነው Loginን የሚያስገባው
@@ -138,8 +139,35 @@ class AuthViewSet(viewsets.GenericViewSet):
 
         return Response({"status": "error", "error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"}, status=400)
     
-    
-    
+    @RESEND_OTP_SCHEMA
+    @action(detail=False, methods=['post'], url_path='resend-otp')
+    def resend_otp(self, request):
+        """OTP ያልደረሳቸው ተጠቃሚዎች በኢሜል እንዲጠይቁ ያስችላል"""
+        email = request.data.get('email')
+        
+        if not email:
+            return Response({"error": "ኢሜል ማስገባት ግዴታ ነው።"}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = User.objects.filter(email=email).first()
+        
+        if not user:
+            return Response({"error": "ተጠቃሚው አልተገኘም።"}, status=status.HTTP_404_NOT_FOUND)
+
+        # ተጠቃሚው ቀድሞውኑ Active ከሆነ ደግሞ መላክ አያስፈልግም
+        if user.is_active:
+            return Response({"message": "ይህ አካውንት ቀድሞውኑ የነቃ (Active) ነው።"}, status=status.HTTP_400_BAD_REQUEST)
+
+        # ሚድልዌር ውስጥ የሰራነውን የ Ban Check እዚህም በከፊል እንጠቀማለን
+        if user.is_banned:
+            return Response({"error": "ይህ አካውንት የታገደ ስለሆነ ኮድ መላክ አይቻልም።"}, status=status.HTTP_403_FORBIDDEN)
+
+        # ሰርቪሱን መጥራት (ሼፉ ስራውን ይጀምራል)
+        IdentityVerificationService.send_otp_email(user)
+        
+        return Response({
+            "status": "success",
+            "message": "አዲስ የማረጋገጫ ኮድ ወደ ኢሜልዎ ተልኳል።"
+        }, status=status.HTTP_200_OK)
     @SOCIAL_AUTH_SCHEMA
     @action(detail=False, methods=['post'], url_path='social-auth')
     def social_auth(self, request):

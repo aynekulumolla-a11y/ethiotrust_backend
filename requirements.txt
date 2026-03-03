@@ -37,3 +37,7 @@ django-ratelimit==4.1.0
 # Environment Variables
 python-dotenv==1.0.1
 django-filter==24.2
+#Testing
+pytest==8.0.0
+pytest-django==4.8.0
+pytest-mock==3.12.0

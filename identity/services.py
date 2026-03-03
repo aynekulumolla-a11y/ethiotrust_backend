@@ -101,14 +101,7 @@ class IdentityVerificationService:
 
 
 
-    @staticmethod
-    def can_create_campaign(user):
-        if user.trust_level < C.TRUST_LEVELS['VERIFIED']:
-            raise IdentityError(
-                detail="ካምፔይን ለመክፈት የደረጃ 2 (Fayda) ማረጋገጫ ያስፈልጋል።",
-                code="campaign_creation_restricted"
-                )
-        return True, "Allowed"
+    
 
     @staticmethod
     @transaction.atomic

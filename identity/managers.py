@@ -13,7 +13,7 @@ class MyManager(BaseUserManager):
         if not email:
             raise ValueError('ተጠቃሚው የግዴታ ኢሜል ሊኖረው ይገባል።')
         
-        email = self.normalize_email(email)
+        email = self.normalize_email(email).lower()
         
         # ነባሪ እሴቶች (Section 1.4)
         extra_fields.setdefault('trust_level', 1)

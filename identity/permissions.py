@@ -10,8 +10,8 @@ from .utils import get_cached_verification_status,check_fayda_circuit_breaker
 # ==========================================
 class IsLevel2Verified(permissions.BasePermission):
     """
-    ይህ ፐርሚሽን የራሱን ሎጂክ አይጽፍም፤ 
-    በ 'IdentityVerificationService' ላይ ያሉትን ህጎች ብቻ ይጠራል።
+    ካምፔይን ለመፍጠር Level 2 (Fayda) ግዴታ መሆኑን ያረጋግጣል።
+    ልገሳን (Donation) አይነካም።
     """
     
     def has_permission(self, request, view):
@@ -19,19 +19,18 @@ class IsLevel2Verified(permissions.BasePermission):
         if not user or not user.is_authenticated:
             return False
 
-        # 1. ለልገሳ ሎጂክ (Donation Eligibility)
-        if getattr(view, 'action', None) == 'donate':
-            amount = float(request.data.get('amount', 0))
-            # ሰርቪሱ ራሱ IdentityError ይወረውራል፣ እኛ ብቻ እንጠራዋለን
-            return IdentityVerificationService.check_donation_eligibility(user, amount)
-
-        # 2. ለካምፔይን መፍጠር (Campaign Creation)
+        # 1. ለካምፔይን መፍጠር (Campaign Creation) ብቻ ቼክ ይደረጋል
         if getattr(view, 'action', None) == 'create':
-            # ሰርቪሱ ራሱ መፍጠር እንደሚችል ወይም እንደማይችል ይነግረናል
-            return IdentityVerificationService.can_create_campaign(user)
+            if user.trust_level < C.TRUST_LEVELS['VERIFIED']:
+                raise IdentityError(
+                    detail="ካምፔይን ለመክፈት የደረጃ 2 (Fayda) ማረጋገጫ ያስፈልጋል።",
+                    code="campaign_creation_restricted"
+                )
+            return True
 
-        # 3. ለሌሎች አጠቃላይ የደረጃ 2 ስራዎች
-        return user.trust_level >= C.TRUST_LEVELS['VERIFIED']
+        # 2. ልገሳ (Donate) እና ሌሎች ስራዎች ላይ Level 2 ባይሆኑም እናሳልፋለን
+        # ልገሳ ላይ ያለው የገንዘብ መጠን ገደብ በሰርቪሱ ሎጂክ (Donation Service) ይያዛል
+        return True
 class IsIdentityClean(permissions.BasePermission):
     """
     SRS 3.4.1 & ReputationService Integration:
