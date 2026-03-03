@@ -35,25 +35,20 @@ jobs:
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            # ወደ ትክክለኛው ፎልደር መግባት
             cd ~/ethiotrust_backend
             
-            # Git ደህንነት እንዳይጠይቅ (Permission issue ለመከላከል)
+            # Git ደህንነት እንዳይጠይቅ
             git config --global --add safe.directory /home/ubuntu/ethiotrust_backend
             
-            # አዲሱን የ Docker Compose ፋይል መሳብ
-            # ማሳሰቢያ፡ GitHub ላይ Token ካልተገኘ ይሄ ሊቆም ይችላል፣ 
-            # ካስቸገረህ ይህን መስመር ለጊዜው በ '#' ማጥፋት ትችላለህ
+            # አዲሱን ለውጥ መሳብ
             git pull origin develop
             
-            # አዲሱን Image መሳብ
-            docker compose pull
+            # በድሮው Docker Compose ስሪት መጠቀም
+            docker-compose pull
+            docker-compose up -d
             
-            # ኮንቴይነሮቹን ማደስ
-            docker compose up -d
+            # ማይግሬሽን (የድሮው ስሪት -T አይፈልግም ወይም የተለየ ነው)
+            docker-compose exec web python manage.py migrate --noinput
             
-            # ማይግሬሽን
-            docker compose exec -T web python manage.py migrate --noinput
-            
-            # አላስፈላጊ የቆዩ ምስሎችን ማጽዳት (Disk እንዳይሞላ)
+            # የቆዩ ምስሎችን ማጽዳት
             docker image prune -f
