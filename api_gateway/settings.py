@@ -10,25 +10,29 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.0/ref/settings/
 """
 
+import os
 from pathlib import Path
 from datetime import timedelta
+import environ  # <--- 1. ይሄ የግዴታ መኖር አለበት!
 
-import os
-from decouple import config
+# 2. Initialize environ
+env = environ.Env(
+    DEBUG=(bool, False)
+)
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# 3. .env ፋይል እንዲነበብ ማድረግ
+environ.Env.read_env(os.path.join(BASE_DIR, '.env'))
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.0/howto/deployment/checklist/
+# --- አሁን በ config ፋንታ በ env ተካቸው ---
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = config('SECRET_KEY')
-DEBUG = config('DEBUG', default=False, cast=bool)
+SECRET_KEY = env('SECRET_KEY')
+DEBUG = env('DEBUG')
 
-ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='127.0.0.1,localhost').split(',')
-
+# ALLOWED_HOSTS ዝርዝር (List) ስለሚሆን እንዲህ ይነበባል
+ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['127.0.0.1', 'localhost'])
 
 # Application definition
 
@@ -98,11 +102,11 @@ WSGI_APPLICATION = 'api_gateway.wsgi.application'
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
-        'NAME': config('DB_NAME'),
-        'USER': config('DB_USER'),
-        'PASSWORD': config('DB_PASSWORD'),
-        'HOST': config('DB_HOST'),
-        'PORT': config('DB_PORT'),
+        'NAME': env('DB_NAME'),         # config ፋንታ env ተጠቀም
+        'USER': env('DB_USER'),
+        'PASSWORD': env('DB_PASSWORD'),
+        'HOST': env('DB_HOST'),
+        'PORT': env.int('DB_PORT', default=5432), # Port ቁጥር ስለሚሆን int መሆን አለበት
     }
 }
 
@@ -181,8 +185,8 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AUTH_USER_MODEL = 'identity.User'
 # --- FAYDA API SETTINGS ---
 # በ .env ላይ የጻፍናቸውን መረጃዎች እዚህ ጋር እናገናኛለን
-FAYDA_BASE_URL = config('FAYDA_BASE_URL', default='https://api.fayda.gov.et/v1')
-FAYDA_API_KEY = config('FAYDA_API_KEY', default='')
+FAYDA_BASE_URL = env('FAYDA_BASE_URL', default='https://api.fayda.gov.et/v1')
+FAYDA_API_KEY = env('FAYDA_API_KEY', default='')
 
 # --- JWT SETTINGS (ለ Identity ሞጁል አስፈላጊ ነው) ---
 SIMPLE_JWT = {
@@ -196,8 +200,24 @@ SIMPLE_JWT = {
     'USER_ID_CLAIM': 'user_id',
 }
 
-EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
-DEFAULT_FROM_EMAIL = 'noreply@ethiotrust.org'
+# settings.py
+
+EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+
+# 2. የሰርቨር ኮንፊገሬሽን
+EMAIL_HOST = env('EMAIL_HOST', default='smtp.gmail.com')
+EMAIL_PORT = env.int('EMAIL_PORT', default=587)
+EMAIL_USE_TLS = True
+
+# 3. ከ .env የሚመጡ መረጃዎች
+# ማሳሰቢያ፡ በ .env ላይ ላለው EMAIL_HOST_PASSWORD የግዴታ 'App Password' መጠቀም አለብህ
+EMAIL_HOST_USER = env('EMAIL_HOST_USER')
+EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD')
+
+# 4. Branding (ስም እና ኢሜይል እንዲታይ)
+# በ .env ላይ የሰጠኸው "EthioTrust Aynekulu.molla@astu.edu.et" 
+# በኢሜይል ፎርማት "EthioTrust <Aynekulu.molla@astu.edu.et>" መሆን አለበት
+DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL')
 
 # --- 5. CACHING (ለ OTP እና ለ Fayda Circuit Breaker አስፈላጊ ነው) ---
 CACHES = {
@@ -206,10 +226,10 @@ CACHES = {
         'LOCATION': 'unique-snowflake',
     }
 }
-GOOGLE_CLIENT_ID = config('GOOGLE_CLIENT_ID')
-GOOGLE_CLIENT_SECRET = config('GOOGLE_CLIENT_SECRET')
-FACEBOOK_APP_ID = config('FACEBOOK_APP_ID')
-FACEBOOK_APP_SECRET = config('FACEBOOK_APP_SECRET')
+GOOGLE_CLIENT_ID = env('GOOGLE_CLIENT_ID', default='')
+GOOGLE_CLIENT_SECRET = env('GOOGLE_CLIENT_SECRET', default='')
+FACEBOOK_APP_ID = env('FACEBOOK_APP_ID', default='')
+FACEBOOK_APP_SECRET = env('FACEBOOK_APP_SECRET', default='')
 SPECTACULAR_SETTINGS = {
     'TITLE': 'EthioTrust Platform API 🇪🇹',
     'DESCRIPTION': (

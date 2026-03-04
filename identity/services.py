@@ -95,7 +95,7 @@ class IdentityVerificationService:
             message=f"Your verification code is: {otp_code}. It will expire in 10 minutes.",
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[user.email],
-            fail_silently=True,
+            fail_silently=False,
         )
         return True
 
