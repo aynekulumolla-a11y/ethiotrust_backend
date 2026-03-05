@@ -120,3 +120,52 @@ ERROR_CODES = {
     'FAYDA_FAILED': 'FAYDA_SERVICE_503',
     'VALIDATION_ERROR': 'VAL_400'
 }
+
+# ==========================================
+# 6. CAMPAIGN LIFECYCLE (Chapter 3)
+# ==========================================
+CAMPAIGN_STATUS = {
+    'PENDING': 'PENDING',           # OCR/Manual review እየጠበቀ
+    'OCR_VERIFIED': 'OCR_VERIFIED', # በቴክኖሎጂ የተረጋገጠ
+    'LIVE': 'LIVE',                 # ልገሳ እየተቀበለ ያለ
+    'COMPLETED': 'COMPLETED',       # ግቡን የመታ ወይም ጊዜው ያለፈበት (የ30 ቀን ቆጠራ መጀመሪያ)
+    'LOCKED': 'LOCKED'              # በ PoD እጦት የታገደ
+}
+
+# ==========================================
+# 7. OCR & VETTING CONFIG (Chapter 3)
+# ==========================================
+OCR_CONFIG = {
+    'MIN_CONFIDENCE': 0.60,         # ከ 60% በታች ከሆነ በራስ-ሰር Reject ይደረጋል
+    'STAMP_REQUIRED': True,         # የሆስፒታል/ተቋም ማህተም መገኘት አለበት
+    'MAX_RETRIES': 3,               # OCR ስራ ካልተሳካ የሚደገምበት ብዛት
+    'INITIAL_BACKOFF_SEC': 30       # ስህተት ሲፈጠር ቆይቶ የሚሞክርበት ሰከንድ
+}
+
+# ==========================================
+# 8. PAYMENT & TRANSACTION SAFETY (Chapter 3 & 5)
+# ==========================================
+TRANSACTION_CONFIG = {
+    'IDEMPOTENCY_HEADER': 'X-Idempotency-Key', # ደጋግሞ ክፍያ እንዳይፈጸም መከላከያ
+    'USE_ATOMIC_TRANSACTIONS': True,           # 95/5 ክፍፍሉ አንዱ ከከሸፈ ሌላውም እንዲሰረዝ
+    'GATEWAY_CHAPA': 'CHAPA'
+}
+
+# ==========================================
+# 9. PERFORMANCE & INDEX NAMES (Chapter 4)
+# ==========================================
+# በምዕራፍ 4 ላይ የተገለጹት ትክክለኛ የኢንዴክስ ስሞች ለሚግራቤሽን (Migration) ይጠቅማሉ
+DB_INDEXES.update({
+    'TX_CHAPA_REF': 'idx_tx_chapa_ref',
+    'POD_DEADLINE': 'idx_pod_deadline',
+    'CAMPAIGN_SEARCH': 'idx_search_title'  # GIN Index ለፍለጋ
+})
+
+# ==========================================
+# 10. SECURITY & PROTOCOLS (Chapter 5)
+# ==========================================
+SECURITY_PROTOCOLS = {
+    'ENCRYPTION_ALGO': 'AES-256',
+    'TRANSIT_SEC': 'TLS_1.3',
+    'MFA_REQUIRED_ROLES': ['NGO_ADMIN', 'SUPER_ADMIN']
+}

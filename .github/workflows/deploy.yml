@@ -35,17 +35,20 @@ jobs:
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            # ፎልደሩ መኖሩን ማረጋገጥ
+            # 1. ወደ ፎልደሩ መግባት
             cd ~/ethiotrust_backend || (git clone https://github.com/Aynekulu-Dev/ethiotrust_backend.git ~/ethiotrust_backend && cd ~/ethiotrust_backend)
             
-            # Docker Hub ላይ ያለውን አዲሱን Image መሳብ
+            # 2. የሰርቨሩን ፋይሎች ከ GitHub ጋር ማመሳሰል (ይህ settings.py ላይ የምታደርገውን ለውጥ ያመጣዋል)
+            git pull origin develop
+            
+            # 3. አዲሱን Image ከ Docker Hub መሳብ
             docker compose pull
             
-            # ኮንቴይነሮቹን ማደስ
-            docker compose up -d
+            # 4. ኮንቴይነሮቹን በአዲሱ Image በሃይል (Force) መቀየር
+            docker compose up -d --force-recreate
             
-            # ዳታቤዝ ማይግሬሽን
+            # 5. ዳታቤዝ ማይግሬሽን ማስኬድ
             docker compose exec -T web python manage.py migrate --noinput
             
-            # የማይጠቅሙ የቆዩ ምስሎችን ማጽዳት
-            docker image prune -f
+            # 6. የቆዩ እና ጥቅም የሌላቸውን ምስሎች (Images) ማጽዳት
+            docker image prune -af
