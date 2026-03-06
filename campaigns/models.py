@@ -4,6 +4,7 @@ from core.constants import FIELD_LIMITS, COMPLIANCE
 from identity.models import User, NGO
 from django.conf import settings
 from core import constants as C  
+import hashlib
 
 class Campaign(models.Model):
     # በ constants.py (CAMPAIGN_STATUS) ላይ የተገለጹትን ሁኔታዎች ለመጠቀም
@@ -67,6 +68,39 @@ class Campaign(models.Model):
         blank=True, 
         help_text="NGOው ካምፔይኑን ሲቀበል ወይም ውድቅ ሲያደርግ የሚጽፈው ማብራሪያ"
     )
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='assigned_campaigns',
+        verbose_name="Assigned Reviewer",
+        help_text="ይህንን ካምፔይን ለመገምገም ኃላፊነት የወሰደው የ NGO ሰራተኛ"
+    )
+
+    # 2. Review የተጀመረበት ሰዓት (ለ Performance Tracking)
+    review_started_at = models.DateTimeField(
+        null=True, 
+        blank=True,
+        verbose_name="Review Started At"
+    )
+
+    # 3. ማን እንዳጸደቀው (ለኦዲት)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='approved_campaigns'
+    )
+    is_high_risk = models.BooleanField(
+        default=False,
+        help_text="OCR ላይ ችግር ሲገኝ በራስ-ሰር True ይሆናል"
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    # 4. ውድቅ ከተደረገ ምክንያቱን መያዣ
+    rejection_reason = models.TextField(null=True, blank=True)
 
     class Meta:
         # Chapter 4 (4.1.1) ላይ የተጠቀሱት ትክክለኛ የኢንዴክስ ስሞች
@@ -138,6 +172,11 @@ class CategoryRequirement(models.Model):
         blank=True,
         help_text="ለአውቶሜትድ ማጣራት የሚያገለግል የ OCR ቴምፕሌት መለያ"
     )
+    ocr_keywords = models.TextField(
+        null=True, 
+        blank=True,
+        help_text="ለዚህ ሰነድ OCR ሊፈልጋቸው የሚገቡ ቃላት (በኮማ ይለዩ)። ምሳሌ፡ 'Hospital, የታካሚ ስም, ማህተም'"
+    )
 
     class Meta:
         verbose_name = "Category Requirement"
@@ -147,11 +186,8 @@ class CategoryRequirement(models.Model):
 
     def __str__(self):
         return f"{self.category.name} - {self.document_name}"
-    import hashlib
+    
 
-import hashlib
-from django.db import models
-from core import constants as C
 
 class DocumentEvidence(models.Model):
     campaign = models.ForeignKey(

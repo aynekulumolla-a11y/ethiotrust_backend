@@ -1,74 +1,76 @@
 from django.contrib import admin
+from django.utils.html import format_html
+from django.db.models import Count
 from .models import (
     Campaign, CampaignCategory, CategoryRequirement, 
     DocumentEvidence, OCRResult, ProofOfDelivery, PodReport
 )
 
-# 1. Category Requirement ለካቴጎሪው እንደ ዝርዝር (Inline) እንዲታይ
+# --- Helpers ---
+def get_status_color(status):
+    colors = {
+        'PENDING': '#f39c12',     # Orange
+        'LIVE': '#27ae60',        # Green
+        'COMPLETED': '#2980b9',   # Blue
+        'LOCKED': '#c0392b',      # Red
+    }
+    return colors.get(status, '#7f8c8d')
+
+# --- Inlines ---
 class CategoryRequirementInline(admin.TabularInline):
     model = CategoryRequirement
     extra = 1
 
-@admin.register(CampaignCategory)
-class CampaignCategoryAdmin(admin.ModelAdmin):
-    list_display = ('name', 'is_active', 'ocr_template_id', 'created_at')
-    list_filter = ('is_active',)
-    search_fields = ('name',)
-    inlines = [CategoryRequirementInline]
-
-# 2. Document Evidence በካምፔይኑ ስር ሆኖ እንዲታይ
 class DocumentEvidenceInline(admin.StackedInline):
     model = DocumentEvidence
     extra = 0
     readonly_fields = ('file_hash', 'file_type', 'uploaded_at')
 
+# --- Admin Classes ---
+
+@admin.register(CampaignCategory)
+class CampaignCategoryAdmin(admin.ModelAdmin):
+    list_display = ('name', 'is_active', 'campaign_count', 'created_at')
+    inlines = [CategoryRequirementInline]
+
+    def campaign_count(self, obj):
+        return obj.campaign_set.count() # ስንት ካምፔይን እንዳለው ለማየት
+    campaign_count.short_description = "Total Campaigns"
+
 @admin.register(Campaign)
 class CampaignAdmin(admin.ModelAdmin):
-    list_display = ('title', 'user', 'category', 'status', 'goal_amount', 'current_balance', 'created_at')
-    list_filter = ('status', 'category', 'created_at')
-    search_fields = ('title', 'user__username', 'user__email')
-    readonly_fields = ('current_balance', 'created_at', 'updated_at')
-    raw_id_fields = ('user', 'ngo', 'reviewed_by') # ለፈጣን ፍለጋ (Performance)
+    # በከለር የተለየ ስታተስ ለማሳየት
+    def colored_status(self, obj):
+        return format_html(
+            '<span style="color: white; background-color: {}; padding: 3px 10px; border-radius: 10px;">{}</span>',
+            get_status_color(obj.status),
+            obj.get_status_display()
+        )
+    colored_status.short_description = 'Status'
+
+    list_display = ('title', 'user_link', 'category', 'colored_status', 'goal_amount', 'progress_bar')
+    list_filter = ('status', 'category', 'is_high_risk')
+    search_fields = ('title', 'user__username')
     inlines = [DocumentEvidenceInline]
     
-    fieldsets = (
-        ('Basic Information', {
-            'fields': ('user', 'ngo', 'category', 'title', 'description')
-        }),
-        ('Financials', {
-            'fields': ('goal_amount', 'current_balance', 'end_date')
-        }),
-        ('Status & Review', {
-            'fields': ('status', 'disbursed_at', 'reviewed_by', 'review_notes', 'pod_submitted')
-        }),
-    )
+    # የገንዘቡን አሰባሰብ በፐርሰንት ለማሳየት
+    def progress_bar(self, obj):
+        percentage = min(int((obj.current_balance / obj.goal_amount) * 100), 100) if obj.goal_amount > 0 else 0
+        return format_html(
+            '<progress value="{}" max="100" style="width:100px;"></progress> {}%',
+            percentage, percentage
+        )
+    progress_bar.short_description = 'Fundraising Progress'
 
-@admin.register(DocumentEvidence)
-class DocumentEvidenceAdmin(admin.ModelAdmin):
-    list_display = ('campaign', 'requirement', 'file_type', 'uploaded_at')
-    readonly_fields = ('file_hash', 'file_type', 'uploaded_at')
-    list_filter = ('file_type', 'uploaded_at')
+    def user_link(self, obj):
+        return format_html('<a href="/admin/identity/user/{}/change/">{}</a>', obj.user.id, obj.user.username)
+    user_link.short_description = 'Owner'
 
 @admin.register(OCRResult)
 class OCRResultAdmin(admin.ModelAdmin):
-    list_display = ('evidence', 'confidence_score', 'has_hospital_stamp', 'is_fraudulent', 'processed_at')
-    list_filter = ('is_fraudulent', 'has_hospital_stamp', 'processed_at')
-    readonly_fields = ('processed_at',)
+    list_display = ('evidence', 'confidence_score', 'fraud_badge', 'processed_at')
     
-    # የ JSON ዳታውን በቀላሉ ለማየት
-    def get_readonly_fields(self, request, obj=None):
-        if obj: return self.readonly_fields + ('extracted_json',)
-        return self.readonly_fields
-
-@admin.register(ProofOfDelivery)
-class ProofOfDeliveryAdmin(admin.ModelAdmin):
-    list_display = ('campaign', 'ngo', 'report_count', 'is_under_investigation', 'submission_date')
-    list_filter = ('is_under_investigation', 'submission_date')
-    search_fields = ('campaign__title', 'ngo__name')
-    readonly_fields = ('submission_date',)
-
-@admin.register(PodReport)
-class PodReportAdmin(admin.ModelAdmin):
-    list_display = ('pod', 'user', 'reported_at')
-    search_fields = ('reason', 'user__username')
-    readonly_fields = ('reported_at',)
+    def fraud_badge(self, obj):
+        if obj.is_fraudulent:
+            return format_html('<b style="color:red;">⚠️ FRAUD DETECTED</b>')
+        return format_html('<b style="color:green;">✅ CLEAR</b>')
