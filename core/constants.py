@@ -64,8 +64,9 @@ FIELD_LIMITS = {
 STORAGE = {
     'MAX_SIZE_MB': 10,
     'ALLOWED_EXTENSIONS': ['pdf', 'jpg', 'jpeg', 'png'],
-    'POD_DIR': 'compliance/pods/',
-    'NGO_DIR': 'identity/ngo_docs/'
+    'POD_DIR': 'compliance/pods/',      # የገንዘብ ክፍያ ማረጋገጫዎች
+    'NGO_DIR': 'identity/ngo_docs/',    # የድርጅት ምስረታ ሰነዶች
+    'EVIDENCE_DIR': 'campaigns/evidence/' # <--- አዲስ፡ ለካምፔይን ማስረጃዎች
 }
 
 # Localization
@@ -125,11 +126,12 @@ ERROR_CODES = {
 # 6. CAMPAIGN LIFECYCLE (Chapter 3)
 # ==========================================
 CAMPAIGN_STATUS = {
-    'PENDING': 'PENDING',           # OCR/Manual review እየጠበቀ
-    'OCR_VERIFIED': 'OCR_VERIFIED', # በቴክኖሎጂ የተረጋገጠ
-    'LIVE': 'LIVE',                 # ልገሳ እየተቀበለ ያለ
-    'COMPLETED': 'COMPLETED',       # ግቡን የመታ ወይም ጊዜው ያለፈበት (የ30 ቀን ቆጠራ መጀመሪያ)
-    'LOCKED': 'LOCKED'              # በ PoD እጦት የታገደ
+    'PENDING': 'PENDING',
+    'OCR_VERIFIED': 'OCR_VERIFIED',
+    'PENDING_MANUAL': 'PENDING_MANUAL', 
+    'LIVE': 'LIVE',
+    'COMPLETED': 'COMPLETED',
+    'LOCKED': 'LOCKED'
 }
 
 # ==========================================

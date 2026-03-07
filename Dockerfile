@@ -10,13 +10,18 @@ ENV PYTHONPATH=/app
 WORKDIR /app
 
 # 4. Install system dependencies
+
 RUN apt-get update && apt-get install -y \
     libpq-dev \
     gcc \
     netcat-traditional \
     libjpeg-dev \
     zlib1g-dev \
-    && apt-get clean
+    tesseract-ocr \
+    libtesseract-dev \
+    libleptonica-dev \
+    tesseract-ocr-amh \
+    && apt-get clean  
 
 # 5. Install Python dependencies
 COPY requirements.txt .

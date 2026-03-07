@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# ዳታቤዙ RDS ወይም ሌላ ውጫዊ ዳታቤዝ ከሆነ 'nc' (netcat) መጠበቁን እንዲዘለው እናደርጋለን
+# 1. ዳታቤዝ መጠበቅ
 if [ "$DB_HOST" = "db" ]; then
   echo "Waiting for local postgres container..."
   while ! nc -z db 5432; do
@@ -11,10 +11,14 @@ else
   echo "Using remote database ($DB_HOST)... skipping local wait."
 fi
 
-# የዳታቤዝ ማይግሬሽን በራሱ እንዲያደርግ
+# 2. ማይግሬሽን መስራት
 echo "Applying database migrations..."
 python manage.py migrate --noinput
 
-# ሰርቨሩን ያስነሳል
-echo "Starting server..."
+# 3. Static files መሰብሰብ (ለ Production አስፈላጊ ነው)
+echo "Collecting static files..."
+python manage.py collectstatic --noinput
+
+# 4. ትክክለኛው የሰርቨር ማስጀመሪያ
+echo "Starting application..."
 exec "$@"
