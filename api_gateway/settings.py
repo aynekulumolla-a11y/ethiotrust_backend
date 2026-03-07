@@ -69,6 +69,7 @@ MIDDLEWARE = [
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
+    'core.middleware.LowercaseEmailMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
@@ -138,8 +139,32 @@ REST_FRAMEWORK = {
 }
 
 
+# --- 1. Celery Configuration ---
+# 'redis' የሚለው ስም በ docker-compose ላይ ካለው የሰርቪስ ስም ጋር አንድ መሆን አለበት
+# REDIS_URLን ከ env መሳብ ይመረጣል፣ ከሌለ ግን ዲፎልቱን እንሰጠዋለን
+REDIS_URL = env('REDIS_URL', default='redis://redis:6379/0')
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 
+CELERY_BROKER_URL = REDIS_URL
+CELERY_RESULT_BACKEND = REDIS_URL
+CELERY_TIMEZONE = "Africa/Addis_Ababa"
+CELERY_TASK_TRACK_STARTED = True
+CELERY_TASK_TIME_LIMIT = 30 * 60  # ለ OCR ቢበዛ 30 ደቂቃ
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
 
+# --- 2. Redis Cache Configuration (ይህንን ብቻ ተጠቀም!) ---
+# ከታች የነበረውን 'LocMemCache' አጥፋውና በዚህ ተካው
+CACHES = {
+    "default": {
+        "BACKEND": "django_redis.cache.RedisCache",
+        "LOCATION": env('REDIS_CACHE_URL', default='redis://redis:6379/1'),
+        "OPTIONS": {
+            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+        }
+    }
+}
 
 # Password validation
 # https://docs.djangoproject.com/en/5.0/ref/settings/#auth-password-validators
@@ -220,13 +245,6 @@ EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD')
 # በኢሜይል ፎርማት "EthioTrust <Aynekulu.molla@astu.edu.et>" መሆን አለበት
 DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL')
 
-# --- 5. CACHING (ለ OTP እና ለ Fayda Circuit Breaker አስፈላጊ ነው) ---
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'unique-snowflake',
-    }
-}
 GOOGLE_CLIENT_ID = env('GOOGLE_CLIENT_ID', default='')
 GOOGLE_CLIENT_SECRET = env('GOOGLE_CLIENT_SECRET', default='')
 FACEBOOK_APP_ID = env('FACEBOOK_APP_ID', default='')
