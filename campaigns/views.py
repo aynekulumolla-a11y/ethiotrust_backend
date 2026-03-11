@@ -9,16 +9,18 @@ from .models import Campaign, CampaignCategory, ProofOfDelivery, PodReport,Categ
 from .serializers import CampaignCreateSerializer, ProofOfDeliverySerializer,PodReportSerializer, CampaignCategorySerializer, CampaignDetailSerializer
 from .services import CampaignLifecycleService, CampaignApprovalService
 from core import constants as C
-
+from .schema import campaign_viewset_schema,compliance_viewset_schema,category_viewset_schema
 # Permissions (ከሁለቱም ሞጁል የተውጣጡ)
 from identity.permissions import (
     IsLevel2Verified, IsComplianceActive, IsMFAEnforced, 
     CanReviewCampaign, IsAccountantOnly, IsIdentityClean,IsTenantMember
+    
 )
 from .permissions import IsCampaignOwner, IsAssociatedNGO
 
 logger = logging.getLogger(__name__)
 
+@campaign_viewset_schema
 class CampaignViewSet(viewsets.ModelViewSet):
     """
     SRS 3.3 & 3.4: Campaign Lifecycle ViewSet.
@@ -44,7 +46,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
             return queryset.filter(
                 ngo=user.ngo, 
                 status__in=[C.CAMPAIGN_STATUS['OCR_VERIFIED'], C.CAMPAIGN_STATUS['PENDING_MANUAL']]
-            ).order_by('-created_at')
+            ).order_index('-created_at')
 
         # 3. የ NGO አካውንታንት (Accountant) ከሆነ፡
         # - የራሱ NGO የሆኑትን ብቻ
@@ -259,6 +261,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
         except (PermissionDeniedError, ComplianceError) as e:
             raise e
 
+@category_viewset_schema
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     SRS 3.1.2: Category & Requirements Discovery.
@@ -281,6 +284,8 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
         """
         return [permissions.AllowAny()]
     # ማሳሰቢያ፡ ReadOnlyModelViewSet በመሆኑ Create/Update/Delete አይፈቅድም።
+
+@compliance_viewset_schema
 class ComplianceViewSet(viewsets.GenericViewSet):
     """
     SRS 3.4.2.7: PoD Public Auditing & Reporting.

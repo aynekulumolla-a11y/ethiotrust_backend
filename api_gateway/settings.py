@@ -262,14 +262,18 @@ SPECTACULAR_SETTINGS = {
     'SERVE_INCLUDE_SCHEMA': False,
     'COMPONENT_SPLIT_PATCH': True,
     
-    # Swagger UI ገጽታን ዘመናዊ ለማድረግ (Professional Layout)
+    # --- ይህ መስመር ነው ስህተቱን የሚፈታው ---
+    'SERVE_PERMISSIONS': ['rest_framework.permissions.AllowAny'], 
+    
+    # ---------------------------------------
+
     'SWAGGER_UI_SETTINGS': {
         'deepLinking': True,
-        'persistAuthorization': True, # ገጹን ሪፍሬሽ ሲያደርጉ የገቡት Token እንዳይጠፋ
+        'persistAuthorization': True,
         'displayOperationId': False,
         'defaultModelsExpandDepth': 1,
         'defaultModelExpandDepth': 1,
-        'filter': True, # Endpoints-ችን በስም መፈለጊያ (Search bar) እንዲኖር
+        'filter': True,
     },
     
     'SECURITY': [{'jwtAuth': []}],
@@ -283,6 +287,3 @@ SPECTACULAR_SETTINGS = {
         }
     },
 }
-
-    
-   

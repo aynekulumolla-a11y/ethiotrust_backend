@@ -326,7 +326,7 @@ class ProofOfDelivery(models.Model):
         null=True,
         blank=True,
         related_name='uploaded_pods',
-        limit_choices_to={'role': C.ROLES['ACCOUNTANT']} # አካውንታንት ብቻ
+       
     )
 
     class Meta:

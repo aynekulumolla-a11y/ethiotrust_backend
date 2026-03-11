@@ -65,28 +65,28 @@ class CampaignLifecycleService:
     def handle_pod_upload(campaign, accountant_user, pod_file):
         """
         SRS 3.4.2.7: PoD ፋይል መቀበያ እና የ Identity Service ትስስር።
-        (ድግግሞሹ ተወግዶ የተስተካከለው ስሪት)
         """
         # 1. Permission Guard
         if accountant_user.role != C.ROLES['ACCOUNTANT']:
             raise PermissionDeniedError("PoD የመጫን ስልጣን የ Accountant ብቻ ነው።")
 
-        # 2. ፋይሉን መመዝገብ
+        # 2. ፋይሉን መመዝገብ (ፊልዶቹ ከሞዴሉ ጋር እንዲገጥሙ ተደርጓል)
         pod_record = ProofOfDelivery.objects.create(
             campaign=campaign,
-            file=pod_file,
-            submitted_by=accountant_user
+            ngo=campaign.ngo,           # ሞዴሉ ngo ስለሚፈልግ መጨመር አለበት
+            evidence_url=pod_file,      # 'document' የነበረው ወደ 'evidence_url' ተቀይሯል
+            uploaded_by=accountant_user
         )
 
         # 3. የካምፔይኑን ዳታ ማዘመን
         campaign.pod_submitted = True
         campaign.save(update_fields=['pod_submitted'])
 
-        # 4. Identity Service Call (ያለህበትን እገዳ ለመፍታት)
+        # 4. Identity Service Call
         from identity.services import ComplianceService
         unlocked = ComplianceService.unlock_after_pod_submission(campaign.ngo)
 
-        logger.info(f"PoD uploaded for Campaign {campaign.id}. Identity Unlock: {unlocked}")
+        logger.info(f"PoD uploaded for Campaign {campaign.pk}. Identity Unlock: {unlocked}")
         return pod_record
     
 
@@ -112,7 +112,7 @@ class CampaignApprovalService:
         if not staff_user.is_superuser:
             user_ngo = getattr(staff_user, 'ngo', None)
             if campaign.ngo != user_ngo:
-                logger.warning(f"Unauthorized access attempt by User {staff_user.id} on Campaign {campaign_id}")
+                logger.warning(f"Unauthorized access attempt by User {staff_user.pk} on Campaign {campaign_id}")
                 raise PermissionDeniedError(
                     detail="የሌላ ድርጅት ካምፔይን የማጽደቅ ስልጣን የለዎትም።",
                     code="tenant_isolation_breach"
@@ -143,8 +143,7 @@ class CampaignApprovalService:
 
         logger.info(f"Campaign {campaign.id} approved by {staff_user.email}. Status: LIVE")
         return campaign
-    @staticmethod
-    @transaction.atomic
+   
     @staticmethod
     @transaction.atomic
     def reject_campaign(campaign_id, staff_user, reason):
@@ -162,7 +161,7 @@ class CampaignApprovalService:
         if not staff_user.is_superuser:
             user_ngo = getattr(staff_user, 'ngo', None)
             if campaign.ngo != user_ngo:
-                logger.warning(f"Unauthorized reject attempt by User {staff_user.id} on Campaign {campaign_id}")
+                logger.warning(f"Unauthorized reject attempt by User {staff_user.pk} on Campaign {campaign_id}")
                 raise PermissionDeniedError(detail="Access Denied.")
 
         # 2. Reject Action

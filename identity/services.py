@@ -594,12 +594,11 @@ class ComplianceService:
         # 2. Older than 30 days 
         # 3. No PoD submitted
         ngos_to_lock = NGO.objects.filter(
-            associated_campaigns__status='COMPLETED',
-            associated_campaigns__completed_at__lte=deadline,
-            associated_campaigns__pod_submitted=False,
-            is_locked=False # Only target NGOs not already locked
-        ).distinct()
-
+            sponsored_campaigns__status='COMPLETED',  # እዚህ ጋር ተቀይሯል
+            sponsored_campaigns__end_date__lte=deadline,  # እዚህ ጋር 'end_date' መሆኑን አረጋግጥ
+            sponsored_campaigns__pod_submitted=False,
+            is_locked=False
+            ).distinct()
         lock_count = 0
         for ngo in ngos_to_lock:
             ngo.is_locked = True
@@ -626,11 +625,11 @@ class ComplianceService:
         # ሌላ የቀረ (Overdue) ካምፔይን መኖሩን ቼክ ማድረግ
         has_other_overdue = NGO.objects.filter(
             ngo_id=ngo.ngo_id,
-            associated_campaigns__status='COMPLETED',
-            associated_campaigns__completed_at__lte=deadline,
-            associated_campaigns__pod_submitted=False
-        ).exists()
-
+            sponsored_campaigns__status='COMPLETED', # እዚህ ጋር ተቀይሯል
+            sponsored_campaigns__end_date__lte=deadline,
+            sponsored_campaigns__pod_submitted=False
+            ).exists()
+        
         if not has_other_overdue:
             ngo.is_locked = False
             ngo.save(update_fields=['is_locked'])
