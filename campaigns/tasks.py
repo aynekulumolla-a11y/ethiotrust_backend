@@ -103,6 +103,7 @@ def handle_ocr_failure(campaign, reason_message):
         [campaign.user.email]
     )
     return f"AUTO-REJECTED: User notified. Reason: {reason_message}"
+@shared_task(name="campaigns.tasks.notify_campaign_status")
 def notify_campaign_status(campaign_id, status_type):
     """
     ካምፔይን ሁኔታው ሲቀየር ለተጠቃሚው ኢሜይል ይልካል።
