@@ -165,31 +165,32 @@ class IsTenantMember(permissions.BasePermission):
 class IsComplianceActive(permissions.BasePermission):
     """
     SRS 3.6.3 & ComplianceService: 'Midnight Policeman' Guard.
-    ComplianceService ባደረገው የ 30 ቀን ፍተሻ መሰረት NGOው 'is_locked' ሆኖ ከሆነ
-    አዲስ ካምፔይን እንዳይጸድቅ (Approve) ወይም እንዳይፈጠር (Create) ይከለክላል።
+    NGOው 'is_locked' ከሆነ አዲስ ካምፔይን እንዳይጸድቅ (Approve) ይከለክላል።
+    ማሳሰቢያ፡ 'Create' በ Service Layer ደረጃ NGO IDን በመጠቀም ቼክ ይደረጋል።
     """
-    message = "ድርጅትዎ PoD ባለማቅረቡ ታግዷል። አዲስ ካምፔይን ማጽደቅ አይችሉም።"
+    message = "ድርጅትዎ PoD ባለማቅረቡ ታግዷል። አዲስ ስራዎችን ማከናወን አይችሉም።"
 
     def has_permission(self, request, view):
         user = request.user
         
-        # 1. Superuser በሲስተሙ ህግ አይገደብም (ከ GovernanceService እንደታየው)
+        # 1. Superuser በሲስተሙ ህግ አይገደብም
         if user.is_superuser:
             return True
 
-        # 2. የ NGO አባል መሆኑን ማረጋገጥ
-        if not user.ngo:
-            return False
-
-        # 3. ጥያቄው 'Approve' ወይም 'Create' ከሆነ ብቻ ቼክ እናደርጋለን
-        # ይህ ሎጂክ NGOው Locked ቢሆንም ነባር ካምፔይኖች ልገሳ መቀበል እንዲችሉ ያደርጋል
-        actions_to_check = ['create', 'approve', 'activate'] 
-        
-        # view.action ካልተገኘ (ለምሳሌ ተራ APIView ከሆነ) ጥንቃቄ እናደርጋለን
         current_action = getattr(view, 'action', None)
 
-        if current_action in actions_to_check:
-            # በ ComplianceService.run_daily_lock_check የተቀየረውን 'is_locked' እናያለን
+        # 2. ለ 'Create' (ካምፔይን መፍጠር)
+        # እዚህ ጋር ፐርሚሽኑን 'True' እንለዋለን ምክንያቱም ዩዘሩ ገና NGOውን አልመረጠም
+        # ትክክለኛው ቼክ 'CampaignLifecycleService.initiate_campaign' ውስጥ ይከናወናል
+        if current_action == 'create':
+            return True
+
+        # 3. ለ NGO ሰራተኞች (Approve/Activate)
+        # ሪቪውየሩ ካምፔይን ሲያጸድቅ የራሱ ድርጅት (NGO) የታገደ መሆኑን ቼክ ያደርጋል
+        if current_action in ['approve', 'activate', 'claim']:
+            if not hasattr(user, 'ngo') or not user.ngo:
+                return False # የ NGO አባል ካልሆነ ሪቪው ማድረግ አይችልም
+                
             if user.ngo.is_locked:
                 raise ComplianceError(
                     detail=self.message,

@@ -39,7 +39,7 @@ class CampaignCategoryAdmin(admin.ModelAdmin):
 
 @admin.register(Campaign)
 class CampaignAdmin(admin.ModelAdmin):
-    # በከለር የተለየ ስታተስ ለማሳየት
+    # 1. በከለር የተለየ ስታተስ ለማሳየት
     def colored_status(self, obj):
         return format_html(
             '<span style="color: white; background-color: {}; padding: 3px 10px; border-radius: 10px;">{}</span>',
@@ -48,24 +48,37 @@ class CampaignAdmin(admin.ModelAdmin):
         )
     colored_status.short_description = 'Status'
 
-    list_display = ('title', 'user_link', 'category', 'colored_status', 'goal_amount', 'progress_bar')
-    list_filter = ('status', 'category', 'is_high_risk')
-    search_fields = ('title', 'user__username')
-    inlines = [DocumentEvidenceInline]
-    
-    # የገንዘቡን አሰባሰብ በፐርሰንት ለማሳየት
+    # 2. የገንዘቡን አሰባሰብ በፐርሰንት ለማሳየት
     def progress_bar(self, obj):
-        percentage = min(int((obj.current_balance / obj.goal_amount) * 100), 100) if obj.goal_amount > 0 else 0
+        if obj.goal_amount > 0:
+            percentage = min(int((obj.current_balance / obj.goal_amount) * 100), 100)
+        else:
+            percentage = 0
         return format_html(
             '<progress value="{}" max="100" style="width:100px;"></progress> {}%',
             percentage, percentage
         )
     progress_bar.short_description = 'Fundraising Progress'
 
+    # 3. ወደ ተጠቃሚው የሚወስድ ሊንክ
     def user_link(self, obj):
-        return format_html('<a href="/admin/identity/user/{}/change/">{}</a>', obj.user.id, obj.user.username)
+        if obj.user:
+            # እዚህ ጋር .username የነበረውን ወደ .email ቀይሬዋለሁ
+            # ሞዴልህ ላይ ስሙ ሌላ ከሆነ (ለምሳሌ phone_number) እሱን ተጠቀም
+            display_name = getattr(obj.user, 'email', str(obj.user)) 
+            return format_html(
+                '<a href="/admin/identity/user/{}/change/">{}</a>', 
+                obj.user.pk, 
+                display_name
+            )
+        return "No User"
     user_link.short_description = 'Owner'
 
+    # --- እነዚህ ሜተዶች ከላይ መኖራቸውን ካረጋገጥን በኋላ ዝርዝሩን እዚህ እናስቀምጣለን ---
+    list_display = ('title', 'user_link', 'category', 'colored_status', 'goal_amount', 'progress_bar')
+    list_filter = ('status', 'category', 'is_high_risk')
+    search_fields = ('title', 'user__username')
+    inlines = [DocumentEvidenceInline]
 @admin.register(OCRResult)
 class OCRResultAdmin(admin.ModelAdmin):
     list_display = ('evidence', 'confidence_score', 'fraud_badge', 'processed_at')

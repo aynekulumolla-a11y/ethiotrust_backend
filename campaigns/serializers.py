@@ -1,9 +1,10 @@
+import os
 from rest_framework import serializers
 from .models import CampaignCategory, CategoryRequirement,DocumentEvidence,Campaign,ProofOfDelivery,PodReport
 from core import constants as C
 from .validators import validate_file_security,validate_campaign_goal, validate_campaign_end_date,validate_file_security,validate_report_reason
 
-
+from core.exceptions import ComplianceError
 class CategoryRequirementSerializer(serializers.ModelSerializer):
     """
     ለእያንዳንዱ ካቴጎሪ የሚያስፈልጉ ሰነዶችን ዝርዝር የሚያሳይ (Read-only)
@@ -45,40 +46,85 @@ class CampaignCategorySerializer(serializers.ModelSerializer):
 
 class DocumentEvidenceSerializer(serializers.ModelSerializer):
     """
-    ተጠቃሚው የሚጭናቸውን ማስረጃዎች (Images/PDFs) የሚቀበል እና የሚያረጋግጥ
+    ተጠቃሚው የሚጭናቸውን ማስረጃዎች የሚቀበል እና ለሪቪውየሩ የ OCR ውጤት የሚያሳይ
     """
-    # ፋይሉን በምንቀበልበት ጊዜ በ validators.py የሰራነውን ጥብቅ ፍተሻ እንጠቀማለን
     file = serializers.FileField(validators=[validate_file_security])
+    
+    # አዲስ፡ የ OCR ውጤቱን ለሪቪውየሩ ለማሳየት (Read-only)
+    ocr_details = serializers.SerializerMethodField()
 
     class Meta:
         model = DocumentEvidence
         fields = [
             'id', 
-            'requirement', # የትኛው መስፈርት እንደሆነ (ለምሳሌ፡ ID 1 - Hospital Letter)
+            'requirement', 
             'file', 
             'file_hash', 
             'file_type', 
-            'uploaded_at'
+            'uploaded_at',
+            'ocr_details' # አዲስ ተጨምሯል
         ]
-        # እነዚህ ፊልዶች በሞዴሉ save() ሜተድ በራሳቸው ስለሚሞሉ ተጠቃሚው አይነካቸውም
-        read_only_fields = ['file_hash', 'file_type', 'uploaded_at']
+        read_only_fields = ['file_hash', 'file_type', 'uploaded_at', 'ocr_details']
+
+    def get_ocr_details(self, obj):
+        """
+        ከዚህ ፋይል ጋር የተያያዘውን የ OCR ውጤት (Score, Fraud, Keywords) ያመጣል።
+        """
+        # በ OCRResult ሞዴል ላይ evidence = OneToOneField(DocumentEvidence, related_name='ocr_result') ካልህ፡
+        ocr = obj.ocr_results.first()
+        
+        if ocr:
+            return {
+                "confidence_score": ocr.confidence_score,
+                "is_fraudulent": ocr.is_fraudulent,
+                "matched_keywords": ocr.extracted_json.get('matched_keywords', []),
+                # "raw_text": ocr.extracted_json.get('raw_text') # ሪቪውየሩ ሙሉ ጽሁፉን እንዲያይ ከፈለግክ
+            }
+        return None
 
     def validate(self, attrs):
-        """
-        ተጨማሪ ፍተሻ፡ የተጫነው ፋይል ካቴጎሪው ከሚፈልገው መስፈርት (Requirement) ጋር መሄዱን ማረጋገጥ ይቻላል
-        """
-        file_obj = attrs.get('file')
-        # የፋይል ቅጥያውን (Extension) ለማረጋገጥ (ለተጨማሪ ጥንቃቄ)
-        ext = os.path.splitext(file_obj.name)[1][1:].lower()
-        
-        # እዚህ ጋር እንደ አስፈላጊነቱ ተጨማሪ ሎጂክ መጨመር ይቻላል
+        # የነበረው ቫሊደተር እንዳለ ይቀጥላል
         return attrs
+class CampaignDetailSerializer(serializers.ModelSerializer):
+    """
+    ለሪቪውየር (Reviewer) ዝርዝር መረጃ ከነ OCR ውጤቱ እና ከነ ማስረጃው የሚያሳይ።
+    """
+    # ቀደም ብለን የሰራነውን DocumentEvidenceSerializer (ocr_details ያለበትን) እንጠቀማለን
+    evidences = DocumentEvidenceSerializer(many=True, read_only=True)
+    
+    # ተጨማሪ መረጃዎችን ለንባብ እንዲያመቹ ማውጣት
+    category_name = serializers.ReadOnlyField(source='category.name')
+    ngo_name = serializers.ReadOnlyField(source='ngo.name')
+    user_full_name = serializers.ReadOnlyField(source='user.full_name')
+    
+    # የሁኔታው (Status) የጽሁፍ መግለጫ (ለምሳሌ፡ 'OCR_VERIFIED' -> 'OCR የተረጋገጠ')
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+
+    class Meta:
+        model = Campaign
+        fields = [
+            'id', 
+            'title', 
+            'description', 
+            'status', 
+            'status_display',
+            'is_high_risk', # ይህ ለሪቪውየሩ 'Fraud Badge' ለማሳየት ይጠቅማል
+            'goal_amount', 
+            'end_date', 
+            'category_name', 
+            'ngo_name', 
+            'user_full_name',
+            'evidences', # እያንዳንዱ ማስረጃ ከነ OCR ውጤቱ እዚህ ይገባል
+            'rejection_reason', # ውድቅ ተደርጎ ከሆነ ምክንያቱ እዚህ ይታያል
+            'created_at'
+        ]
+        read_only_fields = fields # ሁሉም ለንባብ ብቻ ናቸው
 class CampaignCreateSerializer(serializers.ModelSerializer):
     """
     አዲስ ካምፔይን ለመፍጠር እና ማስረጃዎችን በአንድ ላይ ለመቀበል
     """
     # ማስረጃዎችን በዝርዝር (List) መልክ ለመቀበል
-    evidences = DocumentEvidenceSerializer(many=True, write_only=True)
+    evidences = DocumentEvidenceSerializer(many=True, write_only=True, required=False)
     
     # በ validators.py የሰራናቸውን ህጎች እዚህ እንጠቀማለን
     goal_amount = serializers.DecimalField(
@@ -95,25 +141,13 @@ class CampaignCreateSerializer(serializers.ModelSerializer):
             'goal_amount', 'end_date', 'evidences'
         ]
 
+    # campaigns/serializers.py
+
     def validate(self, attrs):
         """
-        ሁለንተናዊ ፍተሻ (Cross-field validation)
-        ለምሳሌ፡ የተላኩት ማስረጃዎች ብዛት ከካቴጎሪው መስፈርት ጋር መመሳሰሉን ማረጋገጥ
+        የ evidences ፍተሻን ከዚህ እናስወጣዋለን ምክንያቱም ዳታው 
+        በ View ውስጥ ስለሚሰበሰብ ሴሪያላዘሩ ጋር አይደርስም።
         """
-        category = attrs.get('category')
-        evidences_data = attrs.get('evidences', [])
-        
-        # የግዴታ (Mandatory) የሆኑ ሰነዶች በሙሉ መላካቸውን ማረጋገጥ
-        required_docs = category.requirements.filter(is_mandatory=True)
-        submitted_req_ids = [ev['requirement'].id for ev in evidences_data]
-        
-        for req in required_docs:
-            if req.id not in submitted_req_ids:
-                raise ComplianceError(
-                    detail=f"የግዴታ ሰነድ ጎድሏል፦ {req.document_name}",
-                    code="MISSING_MANDATORY_DOCUMENT"
-                )
-        
         return attrs
 
     def create(self, validated_data):
@@ -171,12 +205,7 @@ class ProofOfDeliverySerializer(serializers.ModelSerializer):
             )
         return value
 
-    def create(self, validated_data):
-        """
-        ማስረጃውን የጫነውን አካውንታንት (User) ከሪኩዌስት እንወስዳለን
-        """
-        validated_data['uploaded_by'] = self.context['request'].user
-        return super().create(validated_data)
+    
 
 
 class PodReportSerializer(serializers.ModelSerializer):
