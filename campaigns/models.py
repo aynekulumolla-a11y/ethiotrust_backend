@@ -5,15 +5,18 @@ from identity.models import User, NGO
 from django.conf import settings
 from core import constants as C  
 import hashlib
+from django.core.validators import FileExtensionValidator
 
 class Campaign(models.Model):
     # በ constants.py (CAMPAIGN_STATUS) ላይ የተገለጹትን ሁኔታዎች ለመጠቀም
     class CampaignStatus(models.TextChoices):
-        PENDING = C.CAMPAIGN_STATUS['PENDING'], 'Pending NGO Review'
+        PENDING = C.CAMPAIGN_STATUS['PENDING'], 'Pending Review'
+        PENDING_MANUAL = C.CAMPAIGN_STATUS['PENDING_MANUAL'], 'Pending Manual Review'
         OCR_VERIFIED = C.CAMPAIGN_STATUS['OCR_VERIFIED'], 'OCR Verified'
-        LIVE = C.CAMPAIGN_STATUS['LIVE'], 'Live & Accepting Donations'
-        COMPLETED = C.CAMPAIGN_STATUS['COMPLETED'], 'Completed (Fundraising Ended)'
-        LOCKED = C.CAMPAIGN_STATUS['LOCKED'], 'Locked (Compliance Issue)'
+        LIVE = C.CAMPAIGN_STATUS['LIVE'], 'Live'
+        REJECTED = C.CAMPAIGN_STATUS['REJECTED'], 'Rejected'
+        COMPLETED = C.CAMPAIGN_STATUS['COMPLETED'], 'Completed'
+        LOCKED = C.CAMPAIGN_STATUS['LOCKED'], 'Locked'
 
     # --- ተጠቃሚው የሚሞላቸው (User Inputs) ---
     user = models.ForeignKey(
@@ -21,6 +24,7 @@ class Campaign(models.Model):
         on_delete=models.CASCADE, 
         related_name='campaigns'
     )
+    
     ngo = models.ForeignKey(
         NGO, 
         on_delete=models.PROTECT, 
@@ -59,8 +63,8 @@ class Campaign(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name='reviewed_campaigns',
-        limit_choices_to={'role': C.ROLES['REVIEWER']} # ሪቪውየር ብቻ እንዲመረጥ
+        related_name='reviewed_campaigns'
+        # ያንን 'limit_choices_to' የሚለውን መስመር ሙሉ በሙሉ አጥፋው!
     )
     
     review_notes = models.TextField(
@@ -202,14 +206,20 @@ class DocumentEvidence(models.Model):
         related_name='submitted_evidences'
     )
     
+    # --- ማሻሻያ 1፡ Upload Path እና Validators ---
     file = models.FileField(
-        upload_to=C.STORAGE['NGO_DIR']
+        upload_to='campaigns/evidence/', # ለብቻው እንዲቀመጥ
+        validators=[
+            FileExtensionValidator(
+                allowed_extensions=C.STORAGE['ALLOWED_EXTENSIONS'] # ['pdf', 'jpg', 'jpeg', 'png']
+            )
+        ]
     )
     
     file_hash = models.CharField(
         max_length=64, 
         editable=False,
-        db_index=True  # ለፍለጋ እንዲመች (Chapter 4)
+        db_index=True 
     )
     
     file_type = models.CharField(
@@ -219,6 +229,8 @@ class DocumentEvidence(models.Model):
     
     uploaded_at = models.DateTimeField(auto_now_add=True)
 
+    def __str__(self):
+        return f"Evidence for {self.campaign.title} ({self.file_type})"
     def save(self, *args, **kwargs):
         # ሃሽ መፍጠሩ የዳታ ኢንቴግሪቲ (Integrity) ስራ ስለሆነ እዚህ መቆየቱ ስህተት አይደለም
         if not self.file_hash:
@@ -284,14 +296,8 @@ class OCRResult(models.Model):
     def __str__(self):
         return f"OCR for Evidence {self.evidence.id} (Score: {self.confidence_score})"
     
-    processed_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta:
-        verbose_name = "OCR Result"
-        verbose_name_plural = "OCR Results"
-
-    def __str__(self):
-        return f"OCR for Evidence {self.evidence.id} (Score: {self.confidence_score})"
+   
 
 
 class ProofOfDelivery(models.Model):
