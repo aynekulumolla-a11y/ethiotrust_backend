@@ -8,13 +8,8 @@ from decimal import Decimal
 class PaymentService:
     @staticmethod
     def initialize_donation(user, campaign, amount, is_anonymous, email, first_name, last_name):
-        """
-        1. በዳታቤዝ 'PENDING' Donation ይፈጥራል
-        2. Chapaን ጠርቶ Checkout URL ያመጣል
-        """
         with transaction.atomic():
-            # ሀ. መጀመሪያ ጊዜያዊ reference በመጠቀም መመዝገብ
-            # (የ 'psycopg2' ስህተትን ለማስቀረት በ uuid ተተክቷል)
+            # 1. ጊዜያዊ reference በመጠቀም መመዝገብ
             temp_ref = f"TEMP-{uuid.uuid4().hex[:10]}"
             
             donation = Donation.objects.create(
@@ -26,14 +21,13 @@ class PaymentService:
                 chapa_reference=temp_ref 
             )
             
-            # ለ Chapa የሚላክ ቋሚ እና ልዩ Reference
+            # 2. ለ Chapa የሚላክ ቋሚ እና ልዩ Reference
             tx_ref = f"ET-DON-ID-{donation.donation_id}"
             donation.chapa_reference = tx_ref
             donation.save()
 
-            # ለ. Chapaን መጥራት
+            # 3. Chapaን መጥራት
             chapa = ChapaGateway()
-            # ማሳሰቢያ፡ localhost ላይ ከሆንክ Chapa ዌብሁክ መላክ አይችልም፣ በ Postman Mock ታደርገዋለህ
             callback_url = "https://your-api.com/api/payments/webhook/" 
             return_url = f"https://ethiotrust.org/campaigns/{campaign.id}/success"
             
@@ -56,7 +50,7 @@ class PaymentService:
     @staticmethod
     def process_successful_donation(tx_ref, raw_data):
         """
-        ክፍያው መሳካቱን Chapa ሲነግረን 95/5 የሚከፋፍል ሎጂክ
+        ክፍያው መሳካቱን Chapa ሲነግረን 95/5 የሚከፋፍል እና ባላንስ የሚያስተካክል ሎጂክ
         """
         with transaction.atomic():
             # 1. ሎግ መመዝገብ
@@ -65,7 +59,7 @@ class PaymentService:
                 raw_payload=raw_data
             )
 
-            # 2. Donation-ን ማግኘት
+            # 2. Donation-ን ማግኘት (Lock በማድረግ)
             donation = Donation.objects.select_for_update().get(chapa_reference=tx_ref)
             
             if donation.payment_status == Donation.PaymentStatus.SUCCESS:
@@ -81,18 +75,19 @@ class PaymentService:
                 donation=donation,
                 ngo_share_95=ngo_share,
                 platform_fee_5=platform_fee,
-                # ማስተካከያ፡ በ NGO ሞዴልህ ላይ ያለው ፊልድ 'bank_account_chapa' ነው
-                ngo_bank_target=donation.campaign.ngo.bank_account_chapa, 
+                # ✅ NGO ሞዴልህ ላይ ያለው 'bank_account_chapa' ነው
+                ngo_bank_target=donation.campaign.ngo.bank_account_chapa,
                 settlement_status=SplitTransaction.SettlementStatus.PENDING
             )
 
-            # 5. ስታተስ ማዘመን
+            # 5. Donation Status ማዘመን
             donation.payment_status = Donation.PaymentStatus.SUCCESS
             donation.save()
 
-            # 6. በ Campaign ላይ 'current_raised' መጨመር
+            # 6. በ Campaign ላይ 'current_balance' መጨመር
             campaign = donation.campaign
-            campaign.current_raised += total_amount
+            # ✅ Campaign ሞዴልህ ላይ ያለው 'current_balance' ነው
+            campaign.current_balance += total_amount
             campaign.save()
 
             return donation

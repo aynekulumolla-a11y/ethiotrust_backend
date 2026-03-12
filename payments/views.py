@@ -17,16 +17,24 @@ class DonationInitiateView(APIView):
         
         if serializer.is_valid():
             try:
-                # 1. መረጃውን ከSerializer እና ከUser መውሰድ
                 campaign = serializer.validated_data['campaign']
                 amount = serializer.validated_data['amount']
                 is_anonymous = serializer.validated_data.get('is_anonymous', False)
                 
-                # ለ Chapa የሚያስፈልጉ የተጠቃሚ ዝርዝሮች
                 user = request.user
-                email = user.email if user.is_authenticated else "guest@ethiotrust.org"
-                first_name = user.first_name if user.is_authenticated else "Guest"
-                last_name = user.last_name if user.is_authenticated else "Donor"
+                
+                # 🚨 ማስተካከያ፡ CustomUser ሞዴል ላይ full_name ብቻ ነው ያለህ
+                if user.is_authenticated:
+                    email = user.email
+                    # full_name-ን ለሁለት ከፍለን ለ Chapa እናዘጋጃለን
+                    name_parts = user.full_name.split(' ', 1)
+                    first_name = name_parts[0]
+                    last_name = name_parts[1] if len(name_parts) > 1 else "Donor"
+                else:
+                    # ለእንግዳ (Guest) ለጋሾች
+                    email = "guest@ethiotrust.org"
+                    first_name = "Guest"
+                    last_name = "Donor"
 
                 # 2. ሰርቪሱን ጠርቶ የክፍያ ገጽ (Checkout URL) ማመንጨት
                 checkout_url = PaymentService.initialize_donation(
