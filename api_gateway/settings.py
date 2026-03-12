@@ -213,6 +213,8 @@ AUTH_USER_MODEL = 'identity.User'
 # በ .env ላይ የጻፍናቸውን መረጃዎች እዚህ ጋር እናገናኛለን
 FAYDA_BASE_URL = env('FAYDA_BASE_URL', default='https://api.fayda.gov.et/v1')
 FAYDA_API_KEY = env('FAYDA_API_KEY', default='')
+CHAPA_SECRET_KEY = env('CHAPA_SECRET_KEY')
+CHAPA_PUBLIC_KEY = env('CHAPA_PUBLIC_KEY')
 
 # --- JWT SETTINGS (ለ Identity ሞጁል አስፈላጊ ነው) ---
 SIMPLE_JWT = {
