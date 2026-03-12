@@ -98,6 +98,46 @@ class CampaignApprovalService:
 
     @staticmethod
     @transaction.atomic
+    def claim_campaign(campaign_id, staff_user):
+        """
+        ካምፔይንን ለመገምገም መያዝ (Claim)።
+        የሰራተኛ ካምፔይን ከሆነ መገምገም የሚችለው NGO Admin ብቻ ነው።
+        """
+        campaign = Campaign.objects.select_for_update().get(id=campaign_id)
+        
+        # 1. ራሱ የፈጠረውን ራሱ እንዳይነካ (Self-Approval Guard)
+        if campaign.user == staff_user:
+            raise PermissionDeniedError("የራስዎን ካምፔይን ማጽደቅ አይችሉም።")
+
+        # 2. የሰራተኛ ካምፔይን ከሆነ ሪቪውየሩ NGO_ADMIN መሆኑን ማረጋገጥ
+        # የካምፔይኑ ፈጣሪ (campaign.user) ሰራተኛ (Staff) ከሆነ፡
+        creator_is_staff = campaign.user.role in [C.ROLES['REVIEWER'], C.ROLES['ACCOUNTANT'], C.ROLES['NGO_ADMIN']]
+        
+        if creator_is_staff and staff_user.role != C.ROLES['NGO_ADMIN']:
+            raise PermissionDeniedError(
+                "ይህ ካምፔይን በባልደረባዎ የቀረበ ስለሆነ፣ ማጽደቅ የሚችለው የድርጅቱ Admin ብቻ ነው።"
+            )
+
+        # 3. Tenant Isolation Check
+        if not staff_user.is_superuser and campaign.ngo != getattr(staff_user, 'ngo', None):
+             raise PermissionDeniedError("የሌላ ድርጅት ካምፔይን የመነካት ስልጣን የለዎትም።")
+
+        # 4. መደበኛ የሁኔታ ቼኮች (Guard Clauses)
+        if campaign.assigned_to and campaign.assigned_to != staff_user:
+            raise ComplianceError(f"ይህ ካምፔይን በ {campaign.assigned_to.email} ተይዟል።")
+
+        if campaign.status in [C.CAMPAIGN_STATUS['LIVE'], 'REJECTED']:
+             raise ComplianceError("ይህ ካምፔይን ውሳኔ ስላገኘ 'Claim' ማድረግ አይቻልም።")
+
+        # 5. Action
+        campaign.assigned_to = staff_user
+        campaign.review_started_at = timezone.now()
+        campaign.save()
+        
+        logger.info(f"Campaign {campaign_id} claimed by {staff_user.email}")
+        return campaign
+    @staticmethod
+    @transaction.atomic
     def approve_campaign(campaign_id, staff_user):
         """
         ካምፔይኑን ያጸድቃል፣ ወደ LIVE ይለውጣል፣ እና ልገሳ መቀበል እንዲጀምር ያደርጋል።
@@ -179,29 +219,4 @@ class CampaignApprovalService:
         logger.info(f"Campaign {campaign.id} rejected by {staff_user.email}. Reason: {reason}")
         return campaign
 
-    @staticmethod
-    @transaction.atomic
-    def claim_campaign(campaign_id, staff_user):
-        """
-        አንድ Reviewer ካምፔይኑን 'የኔ ነው' ብሎ የሚይዝበት (Claim)።
-        """
-        # select_for_update() እዚህ ጋር በጣም ወሳኝ ነው - ሁለት ሰዎች በአንድ ጊዜ Claim እንዳያደርጉ
-        campaign = Campaign.objects.select_for_update().get(id=campaign_id)
-        
-        # 1. መያዙን ማረጋገጥ (Guard Clause)
-        if campaign.assigned_to and campaign.assigned_to != staff_user:
-            raise ComplianceError(
-                f"ይህ ካምፔይን በ {campaign.assigned_to.email} እየታየ ስለሆነ መያዝ አይችሉም።"
-            )
-
-        # 2. ቀድሞውኑ LIVE ወይም REJECTED ከሆነ Claim ማድረግ አያስፈልግም
-        if campaign.status in ['LIVE', 'REJECTED']:
-             raise ComplianceError("ይህ ካምፔይን ውሳኔ ስላገኘ 'Claim' ማድረግ አይቻልም።")
-
-        # 3. Claim Action
-        campaign.assigned_to = staff_user
-        campaign.review_started_at = timezone.now()
-        campaign.save()
-        
-        logger.info(f"Campaign {campaign_id} claimed by {staff_user.email}")
-        return campaign
+   
