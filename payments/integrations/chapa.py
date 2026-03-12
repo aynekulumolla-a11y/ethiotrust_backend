@@ -13,7 +13,7 @@ class ChapaGateway(PaymentGateway):
             "Content-Type": "application/json"
         }
 
-    def initialize_payment(self, amount, currency, email, first_name, last_name, tx_ref, callback_url):
+    def initialize_payment(self, amount, currency, email, first_name, last_name, tx_ref, callback_url, return_url):
         """
         ይህ ሜተድ ለጋሹን ወደ Chapa Checkout ገጽ የሚወስድ URL ያመነጫል።
         """
@@ -26,17 +26,30 @@ class ChapaGateway(PaymentGateway):
             "last_name": last_name,
             "tx_ref": tx_ref,
             "callback_url": callback_url,
-            # ለ 95/5 Split logic Chapa ላይ አስቀድመህ sub-accounts ከፈጠርክ እዚህ ጋር መጨመር ይቻላል
+            "return_url": return_url,
             "customization": {
-                "title": "EthioTrust Donation",
-                "description": f"Campaign Donation - Ref: {tx_ref}"
+                # Title-ን ወደ 16 ፊደል አሳጥረናል (ለምሳሌ: EthioTrust)
+                "title": "EthioTrust", 
+                # Description ላይ ኮሎን (:) አውጥተናል
+                "description": f"Donation for Campaign {tx_ref}"
             }
         }
         
         try:
             response = requests.post(url, json=payload, headers=self.headers)
-            response.raise_for_status() # ስህተት ካለ Exception እንዲፈጥር
+            # የ Chapa API ስህተት ቢመልስ እንኳ የ JSON መረጃውን ማየት እንድንችል raise_for_status()ን በጥንቃቄ እንይዛለን
+            res_data = response.json()
+            return res_data
+        except requests.exceptions.RequestException as e:
+            return {"status": "failed", "message": str(e)}
+
+    def verify_payment(self, tx_ref):
+        """
+        ክፍያው በ Chapa በኩል በትክክል መፈጸሙን ቼክ ማድረጊያ (ግዴታ መኖር አለበት)።
+        """
+        url = f"{self.base_url}/transaction/verify/{tx_ref}"
+        try:
+            response = requests.get(url, headers=self.headers)
             return response.json()
         except requests.exceptions.RequestException as e:
-            # እዚህ ጋር ስህተቱን ሎግ ማድረግ ይቻላል
             return {"status": "failed", "message": str(e)}
