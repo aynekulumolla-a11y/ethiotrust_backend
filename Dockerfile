@@ -10,18 +10,20 @@ ENV PYTHONPATH=/app
 WORKDIR /app
 
 # 4. Install system dependencies
-
 RUN apt-get update && apt-get install -y \
     libpq-dev \
     gcc \
     netcat-traditional \
     libjpeg-dev \
     zlib1g-dev \
+    # OCR & PDF Dependencies
     tesseract-ocr \
+    tesseract-ocr-amh \
     libtesseract-dev \
     libleptonica-dev \
-    tesseract-ocr-amh \
-    && apt-get clean  
+    poppler-utils \
+    pkg-config \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 5. Install Python dependencies
 COPY requirements.txt .

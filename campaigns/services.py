@@ -8,7 +8,7 @@ from .models import Campaign, DocumentEvidence, CampaignCategory, CategoryRequir
 from identity.services import ComplianceService  # ለ Hard-Lock ቼክ
 import pytesseract
 from PIL import Image
-from .tasks import trigger_ocr_vetting, notify_campaign_status
+from campaigns.tasks import trigger_ocr_vetting, notify_campaign_status
 from datetime import timedelta
 
 
