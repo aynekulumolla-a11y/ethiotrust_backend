@@ -1,3 +1,4 @@
+import uuid
 from django.db import transaction
 from django.conf import settings
 from .models import Donation, SplitTransaction, PaymentLog
@@ -11,29 +12,30 @@ class PaymentService:
         1. በዳታቤዝ 'PENDING' Donation ይፈጥራል
         2. Chapaን ጠርቶ Checkout URL ያመጣል
         """
-        # የ Chapa reference ቁጥር ማመንጨት (ለምሳሌ: TX-12345)
-        # ለጊዜው በ Donation ID መጠቀም እንችላለን ግን መጀመሪያ መፈጠር አለበት
-        
         with transaction.atomic():
-            # ሀ. መጀመሪያ በዳታቤዝ መመዝገብ
+            # ሀ. መጀመሪያ ጊዜያዊ reference በመጠቀም መመዝገብ
+            # (የ 'psycopg2' ስህተትን ለማስቀረት በ uuid ተተክቷል)
+            temp_ref = f"TEMP-{uuid.uuid4().hex[:10]}"
+            
             donation = Donation.objects.create(
                 user=user if user.is_authenticated else None,
                 campaign=campaign,
                 amount=amount,
                 is_anonymous=is_anonymous,
                 payment_status=Donation.PaymentStatus.PENDING,
-                chapa_reference=f"ET-{campaign.id}-{int(transaction.get_connection().connection.cursor().connection.id)}" # ጊዜያዊ Reference
+                chapa_reference=temp_ref 
             )
             
-            # ለ Chapa የሚላክ ልዩ Reference (unique)
+            # ለ Chapa የሚላክ ቋሚ እና ልዩ Reference
             tx_ref = f"ET-DON-ID-{donation.donation_id}"
             donation.chapa_reference = tx_ref
             donation.save()
 
             # ለ. Chapaን መጥራት
             chapa = ChapaGateway()
-            callback_url = "https://your-api.com/api/payments/webhook/" # Chapa የሚመልስበት
-            return_url = f"https://ethiotrust.org/campaigns/{campaign.id}/success" # ለጋሹ የሚመለስበት
+            # ማሳሰቢያ፡ localhost ላይ ከሆንክ Chapa ዌብሁክ መላክ አይችልም፣ በ Postman Mock ታደርገዋለህ
+            callback_url = "https://your-api.com/api/payments/webhook/" 
+            return_url = f"https://ethiotrust.org/campaigns/{campaign.id}/success"
             
             chapa_res = chapa.initialize_payment(
                 amount=amount,
@@ -49,7 +51,6 @@ class PaymentService:
             if chapa_res.get('status') == 'success':
                 return chapa_res['data']['checkout_url']
             else:
-                # Chapa እምቢ ካለ Transaction-ው Rollback ይደረጋል (ይሰረዛል)
                 raise Exception(f"Chapa initialization failed: {chapa_res.get('message')}")
 
     @staticmethod
@@ -58,20 +59,20 @@ class PaymentService:
         ክፍያው መሳካቱን Chapa ሲነግረን 95/5 የሚከፋፍል ሎጂክ
         """
         with transaction.atomic():
-            # 1. ሎግ መመዝገብ (ለማስረጃ)
+            # 1. ሎግ መመዝገብ
             PaymentLog.objects.create(
                 chapa_reference=tx_ref,
                 raw_payload=raw_data
             )
 
-            # 2. Donation-ን ማግኘት (Lock ማድረግ ለደህንነት)
+            # 2. Donation-ን ማግኘት
             donation = Donation.objects.select_for_update().get(chapa_reference=tx_ref)
             
             if donation.payment_status == Donation.PaymentStatus.SUCCESS:
-                return donation # አስቀድሞ ተስተካክሏል (Idempotency)
+                return donation 
 
             # 3. 95/5 ክፍፍል ማስላት
-            total_amount = donation.amount
+            total_amount = Decimal(str(donation.amount))
             platform_fee = total_amount * Decimal('0.05')
             ngo_share = total_amount - platform_fee
 
@@ -80,7 +81,8 @@ class PaymentService:
                 donation=donation,
                 ngo_share_95=ngo_share,
                 platform_fee_5=platform_fee,
-                ngo_bank_target=donation.campaign.ngo.bank_account, # ከ Campaign -> NGO የሚመጣ
+                # ማስተካከያ፡ በ NGO ሞዴልህ ላይ ያለው ፊልድ 'bank_account_chapa' ነው
+                ngo_bank_target=donation.campaign.ngo.bank_account_chapa, 
                 settlement_status=SplitTransaction.SettlementStatus.PENDING
             )
 
