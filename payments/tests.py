@@ -4,7 +4,12 @@ from decimal import Decimal
 from django.utils import timezone
 from django.db import IntegrityError
 import datetime
-from unittest.mock import patch
+import hmac
+import hashlib
+import json
+
+from django.conf import settings
+
 from payments.services import PaymentService
 from rest_framework.test import APITestCase
 from rest_framework import status
@@ -13,12 +18,11 @@ from unittest.mock import patch
 from decimal import Decimal
 from payments.models import Donation, SplitTransaction
 
-from payments.models import Donation, SplitTransaction
 from campaigns.models import Campaign, CampaignCategory
 from identity.models import NGO
 from rest_framework.exceptions import ValidationError
 from payments.validators import validate_donation_amount
-from payments.services import PaymentService
+
 
 User = get_user_model()
 
@@ -208,9 +212,6 @@ class PaymentIntegrationTest(PaymentModelTest): # ቀደም ሲል የፈጠር�
         
 class PaymentAPITest(APITestCase):
     def setUp(self):
-        # 1. መጀመሪያ ለቴስት የሚሆኑ NGO, Category እና Campaign ማዘጋጀት አለብን
-        # (ማሳሰቢያ: PaymentModelTest ውስጥ የሰራኸውን setUp እዚህም መጠቀም ትችላለህ 
-        # ወይም ለብቻው እዚህ መጻፍ ትችላለህ)
         from identity.models import NGO
         from campaigns.models import Campaign, CampaignCategory
         from django.contrib.auth import get_user_model
@@ -228,54 +229,82 @@ class PaymentAPITest(APITestCase):
             user=self.user, ngo=self.ngo, category=self.category, title="API Campaign",
             goal_amount=5000, end_date=timezone.now() + datetime.timedelta(days=1)
         )
-        # የ URL ስሞችን ከ urls.py ማግኘት
         self.initiate_url = reverse('donate-initiate')
         self.webhook_url = reverse('chapa-webhook')
 
+    # --- 1. Initiation API Test ---
     @patch('payments.services.PaymentService.initialize_donation')
     def test_initiate_donation_api_success(self, mock_init):
-        """የልገሳ መጀመሪያ API በትክክል Checkout URL መመለሱን መፈተሽ"""
-        # Fake Chapa URL
         mock_init.return_value = "https://test.chapa.co/checkout/fake-link"
-
-        payload = {
-            "campaign": self.campaign.id,
-            "amount": "200.00",
-            "is_anonymous": False
-        }
-        
+        payload = {"campaign": self.campaign.id, "amount": "200.00", "is_anonymous": False}
         response = self.client.post(self.initiate_url, payload)
-        
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['checkout_url'], "https://test.chapa.co/checkout/fake-link")
         print("✅ API Initiation Test Passed!")
 
-    def test_webhook_processing_api_success(self):
-        """Chapa Webhook ሲልክ ሲስተሙ ባላንስ ማሳደጉን መፈተሽ"""
-        # 1. መጀመሪያ PENDING የሆነ Donation መኖር አለበት
-        donation = Donation.objects.create(
-            campaign=self.campaign,
-            amount=Decimal('500.00'),
-            chapa_reference="TX-WEBHOOK-TEST"
+    # --- 2. Webhook Security & Async Trigger Test (አዲሱ) ---
+    @patch('payments.tasks.async_process_webhook.delay')
+    def test_webhook_processing_with_security_success(self, mock_celery_delay):
+        webhook_payload = {
+            "tx_ref": "TX-WEBHOOK-123",
+            "status": "success",
+            "amount": 500
+        }
+        
+        # 🚨 ማስተካከያ፡ ዳታውን በትክክል ወደ JSON String እንቀይረው (ከነ ስፔሱ)
+        # DRF በቴስት ጊዜ የሚልከውን አይነት ፎርማት ለመያዝ
+        payload_json = json.dumps(webhook_payload, separators=(',', ':'))
+        
+        signature = hmac.new(
+            settings.CHAPA_SECRET_KEY.encode('utf-8'),
+            msg=payload_json.encode('utf-8'), # JSON String-ን Hash እናደርጋለን
+            digestmod=hashlib.sha256
+        ).hexdigest()
+
+        response = self.client.post(
+            self.webhook_url, 
+            data=payload_json, # ቀጥታ JSON እንልካለን
+            content_type='application/json',
+            HTTP_X_CHAPA_SIGNATURE=signature
         )
 
-        # 2. ከ Chapa የሚመጣውን Webhook ዳታ ማስመሰል
-        webhook_payload = {
-            "tx_ref": "TX-WEBHOOK-TEST",
-            "status": "success",
-            "amount": 500,
-            "currency": "ETB"
-        }
-
-        # 3. Webhook endpoint-ን መጥራት
-        response = self.client.post(self.webhook_url, webhook_payload, format='json')
-
-        # 4. ማረጋገጫዎች
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        mock_celery_delay.assert_called_once()
+        print("✅ API Webhook Security & Async Trigger Passed!")
+
+    # --- 3. Webhook Security Failure Test ---
+    def test_webhook_invalid_signature_denial(self):
+        """የተሳሳተ Signature ሲላክ ውድቅ መደረጉን መፈተሽ"""
+        webhook_payload = {"tx_ref": "FAKE", "status": "success"}
+        payload_json = json.dumps(webhook_payload) # format ሳይሆን string እናዘጋጅ
+        
+        response = self.client.post(
+            self.webhook_url, 
+            data=payload_json, 
+            content_type='application/json',
+            HTTP_X_CHAPA_SIGNATURE="wrong-hash"
+        )
+        
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        print("✅ API Webhook Security Denial Passed!")
+
+    # --- 4. Full Task Integration Test (E2E) ---
+    def test_async_process_webhook_task_logic(self):
+        """የ Celery ታስኩ (task) በእውነት ሰርቪሱን ጠርቶ ዳታቤዝ እንደሚያስተካክል መፈተሽ"""
+        from payments.tasks import async_process_webhook
+        
+        donation = Donation.objects.create(
+            campaign=self.campaign,
+            amount=Decimal('1000.00'),
+            chapa_reference="TX-TASK-INT"
+        )
+        
+        # ታስኩን በቀጥታ (Synchronously) እንጥራው
+        async_process_webhook("TX-TASK-INT", {"status": "success"})
         
         self.campaign.refresh_from_db()
-        self.assertEqual(self.campaign.current_balance, Decimal('500.00')) # ባላንሱ ጨምሯል?
+        self.assertEqual(self.campaign.current_balance, Decimal('1000.00'))
         
-        # SplitTransaction መፈጠሩን ቼክ ማድረግ
-        self.assertTrue(SplitTransaction.objects.filter(donation=donation).exists())
-        print("✅ API Webhook Logic Test Passed!")
+        donation.refresh_from_db()
+        self.assertEqual(donation.payment_status, Donation.PaymentStatus.SUCCESS)
+        print("✅ Task Logic Integration Test Passed!")

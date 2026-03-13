@@ -1,3 +1,7 @@
+import hmac
+import hashlib
+import json
+from django.conf import settings
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
@@ -5,6 +9,7 @@ from .serializers import DonationInitiateSerializer
 from .services import PaymentService
 from .models import Donation
 
+from .tasks import async_process_webhook
 class DonationInitiateView(APIView):
     """
     ለጋሹ ልገሳ ለመጀመር የሚጠራው Endpoint።
@@ -61,24 +66,41 @@ class DonationInitiateView(APIView):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 class ChapaWebhookView(APIView):
-    """
-    Chapa ክፍያ ሲጠናቀቅ በስተጀርባ (Server-to-Server) መረጃ የሚልክበት።
-    """
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        # 1. ከ Chapa የመጣውን መረጃ መቀበል
+        # 🚨 መፍትሄ፡ ከ DRF request ይልቅ ቀጥታ የ Django 'raw request' body-ን እናንብብ
+        # ይህ 'RawPostDataException'ን ይከላከላል
+        try:
+            raw_body = request._request.body
+        except Exception:
+            # ለደህንነት ሲባል ጥሬ ቦዲውን ማግኘት ካልተቻለ ከራሱ ከ request ለመውሰድ እንሞክራለን
+            raw_body = request.body
+
+        chapa_signature = request.headers.get('x-chapa-signature')
+        secret_key = settings.CHAPA_SECRET_KEY
+
+        if not chapa_signature:
+            return Response({"error": "Signature missing"}, status=status.HTTP_401_UNAUTHORIZED)
+
+        # HMAC ማረጋገጫ
+        hash_object = hmac.new(
+            secret_key.encode('utf-8'), 
+            msg=raw_body, 
+            digestmod=hashlib.sha256
+        )
+        calculated_signature = hash_object.hexdigest()
+
+        if not hmac.compare_digest(calculated_signature, chapa_signature):
+            return Response({"error": "Invalid signature"}, status=status.HTTP_401_UNAUTHORIZED)
+
+        # ዳታውን ማንበብ
         data = request.data
         tx_ref = data.get('tx_ref')
         status_from_chapa = data.get('status')
 
         if status_from_chapa == 'success':
-            try:
-                # 2. የ 95/5 ክፍፍልን እና የባላንስ ማስተካከያውን በሰርቪሱ መፈጸም
-                PaymentService.process_successful_donation(tx_ref, data)
-                return Response({"message": "Webhook processed successfully"}, status=status.HTTP_200_OK)
-            except Exception as e:
-                # እዚህ ጋር ስህተቱን ለኦዲት ሎግ ማድረግ አስፈላጊ ነው
-                return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            async_process_webhook.delay(tx_ref, data)
+            return Response({"message": "Webhook verified"}, status=status.HTTP_200_OK)
         
-        return Response({"message": "Payment not successful"}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"message": "Failed"}, status=status.HTTP_400_BAD_REQUEST)
