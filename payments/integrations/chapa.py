@@ -4,7 +4,6 @@ from .base import PaymentGateway
 
 class ChapaGateway(PaymentGateway):
     def __init__(self):
-        # ቁልፎቹን ከ settings እንወስዳለን
         self.secret_key = settings.CHAPA_SECRET_KEY
         self.public_key = settings.CHAPA_PUBLIC_KEY 
         self.base_url = "https://api.chapa.co/v1"
@@ -13,9 +12,9 @@ class ChapaGateway(PaymentGateway):
             "Content-Type": "application/json"
         }
 
-    def initialize_payment(self, amount, currency, email, first_name, last_name, tx_ref, callback_url, return_url):
+    def initialize_payment(self, amount, currency, email, first_name, last_name, tx_ref, callback_url, return_url, subaccount_id=None):
         """
-        ይህ ሜተድ ለጋሹን ወደ Chapa Checkout ገጽ የሚወስድ URL ያመነጫል።
+        አሁን subaccount_id ከተላከ Chapa 95/5 ክፍፍሉን በራሱ ይሰራል።
         """
         url = f"{self.base_url}/transaction/initialize"
         payload = {
@@ -28,25 +27,26 @@ class ChapaGateway(PaymentGateway):
             "callback_url": callback_url,
             "return_url": return_url,
             "customization": {
-                # Title-ን ወደ 16 ፊደል አሳጥረናል (ለምሳሌ: EthioTrust)
                 "title": "EthioTrust", 
-                # Description ላይ ኮሎን (:) አውጥተናል
-                "description": f"Donation for Campaign {tx_ref}"
+                "description": f"Donation {tx_ref}"
             }
         }
+
+        # --- አዲሱ Split ሎጂክ ---
+        if subaccount_id:
+            payload.update({
+                "subaccount_id": subaccount_id,
+                "split_value": 0.05, # 5% ለፕላትፎርሙ (አንተ ጋ) ይቀራል
+                "split_type": "percentage"
+            })
         
         try:
             response = requests.post(url, json=payload, headers=self.headers)
-            # የ Chapa API ስህተት ቢመልስ እንኳ የ JSON መረጃውን ማየት እንድንችል raise_for_status()ን በጥንቃቄ እንይዛለን
-            res_data = response.json()
-            return res_data
+            return response.json()
         except requests.exceptions.RequestException as e:
             return {"status": "failed", "message": str(e)}
 
     def verify_payment(self, tx_ref):
-        """
-        ክፍያው በ Chapa በኩል በትክክል መፈጸሙን ቼክ ማድረጊያ (ግዴታ መኖር አለበት)።
-        """
         url = f"{self.base_url}/transaction/verify/{tx_ref}"
         try:
             response = requests.get(url, headers=self.headers)

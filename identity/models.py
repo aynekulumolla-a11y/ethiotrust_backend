@@ -62,7 +62,13 @@ class NGO(TimeStampedModel, ActivatableModel, UUIDModel):
         related_name="headed_ngo",
         help_text="Links the NGO to its legal representative (Head Admin)."
     )
-    
+    # በ Chapa Dashboard ላይ NGOው ሲመዘገብ የሚሰጥ ID
+    chapa_subaccount_id = models.CharField(
+        max_length=100, 
+        null=True, 
+        blank=True,
+        help_text="The Subaccount ID from Chapa for automated 95/5 split."
+    )
     # Super-Admin who approved the registration
     onboarded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
