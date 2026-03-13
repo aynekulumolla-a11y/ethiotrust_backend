@@ -8,8 +8,10 @@ from rest_framework import status, permissions
 from .serializers import DonationInitiateSerializer
 from .services import PaymentService
 from .models import Donation
+from .schema import donation_initiate_schema, chapa_webhook_schema
 
 from .tasks import async_process_webhook
+@donation_initiate_schema
 class DonationInitiateView(APIView):
     """
     ለጋሹ ልገሳ ለመጀመር የሚጠራው Endpoint።
@@ -65,6 +67,7 @@ class DonationInitiateView(APIView):
         
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+@chapa_webhook_schema
 class ChapaWebhookView(APIView):
     permission_classes = [permissions.AllowAny]
 
