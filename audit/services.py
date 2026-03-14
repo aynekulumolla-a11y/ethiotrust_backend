@@ -18,7 +18,7 @@ class AuditService:
         """
         try:
             return AuditLog.objects.create(
-                uuid=trace_id,  # በ Identity የተመነጨው ID (Trace ID)
+                #uuid=trace_id,  # በ Identity የተመነጨው ID (Trace ID)
                 actor=actor,
                 action_type=action_type,
                 affected_table=table_name,

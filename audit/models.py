@@ -1,8 +1,9 @@
 from django.db import models
 from django.conf import settings
 from core.models import TimeStampedModel, UUIDModel
+import uuid
 
-class AuditLog(TimeStampedModel, UUIDModel):
+class AuditLog(TimeStampedModel):
     """
     AUDIT_LOG Table - Section 3.4.2.17
     The internal, immutable security tracker for forensic purposes.
@@ -29,7 +30,7 @@ class AuditLog(TimeStampedModel, UUIDModel):
         name = getattr(self.actor, 'full_name', self.actor.email)
         return f"{self.action_type} by {name}"
 
-class RiskAlert(TimeStampedModel, UUIDModel):
+class RiskAlert(TimeStampedModel):
     """
     RISK_ALERT Table - Section 3.4.2.12
     The automated "red flag" system (FR-3.4) for fraud detection.
@@ -82,7 +83,7 @@ class ComplianceAudit(TimeStampedModel):
     class Meta:
         db_table = 'COMPLIANCE_AUDIT'
 
-class TransparencyTimeline(TimeStampedModel, UUIDModel):
+class TransparencyTimeline(TimeStampedModel):
     """
     TRANSPARENCY_TIMELINE Table - Section 3.4.2.16
     The "Story of the Funds" - A public, real-time log.
