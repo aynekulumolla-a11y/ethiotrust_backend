@@ -10,6 +10,7 @@ import pytesseract
 from PIL import Image
 from campaigns.tasks import trigger_ocr_vetting, notify_campaign_status
 from datetime import timedelta
+from audit.services import AuditService
 
 
 
@@ -37,6 +38,19 @@ class CampaignLifecycleService:
             status=C.CAMPAIGN_STATUS['PENDING'],
             current_balance=0.00,
             **campaign_data
+        )
+        transaction.on_commit(
+            lambda: AuditService.log_action(
+                actor=user,
+                action_type="CAMPAIGN_CREATE",
+                table_name="CAMPAIGN",
+                target_id=campaign.id,
+                new_val={
+                    "title": campaign.title, 
+                    "goal": str(campaign.goal_amount),
+                    "category": campaign.category.name
+                }
+            )
         )
 
         # 3. Evidence Processing [SRS 2.4.1.4]
@@ -175,11 +189,37 @@ class CampaignApprovalService:
         campaign.rejection_reason = None # የነበረ ካለ እንዲጠፋ
         campaign.save()
 
-        # 4. ለተጠቃሚው ኢሜይል መላክ
-        # transaction.on_commit በመጠቀም ዳታቤዙ ሴቭ ማድረጉ ሲረጋገጥ ታስኩን እንቀሰቅሳለን
-        transaction.on_commit(
-            lambda: notify_campaign_status.delay(campaign.id, 'LIVE')
-        )
+      # ... (ከላይ ያለው የ Guard clauses እና Save ኮድ እንዳለ ሆኖ) ...
+
+        # 3. Approve Action
+        campaign.status = C.CAMPAIGN_STATUS['LIVE']
+        campaign.approved_by = staff_user
+        campaign.approved_at = timezone.now()
+        campaign.rejection_reason = None 
+        campaign.save()
+
+        # --- እዚህ ጋር ነው ኦዲቱ የሚገባው ---
+        from audit.services import AuditService 
+
+        transaction.on_commit(lambda: (
+            # 1. ለውስጥ ቁጥጥር (Audit Log)
+            AuditService.log_action(
+                actor=staff_user,
+                action_type="CAMPAIGN_APPROVE",
+                table_name="CAMPAIGN",
+                target_id=campaign.id,
+                new_val={"status": "LIVE", "approved_by": staff_user.email}
+            ),
+            # 2. ለለጋሾች ግልጽነት (Transparency Timeline)
+            AuditService.add_to_timeline(
+                campaign=campaign,
+                event_type="APPROVED",
+                description="ካምፔይኑ በNGOው ተገምግሞ ጸድቋል። አሁን ልገሳ መቀበል ይችላል።"
+            ),
+            # 3. የኢሜይል ማሳወቂያ
+            notify_campaign_status.delay(campaign.id, 'LIVE')
+        ))
+        # --------------------------------
 
         logger.info(f"Campaign {campaign.id} approved by {staff_user.email}. Status: LIVE")
         return campaign

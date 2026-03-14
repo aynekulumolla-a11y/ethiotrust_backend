@@ -6,6 +6,7 @@ from django.conf import settings
 from core import constants as C 
 from .models import DocumentEvidence, OCRResult, Campaign
 from pdf2image import convert_from_path
+from audit.services import AuditService
 import os
 
 @shared_task(name="campaigns.tasks.trigger_ocr_vetting")
@@ -56,8 +57,8 @@ def trigger_ocr_vetting(evidence_id):
         if any(keyword in clean_text for keyword in fraud_keywords):
             is_fraud = True
 
-        # 6. ውጤቱን መመዝገብ
-        OCRResult.objects.update_or_create(
+       # 6. ውጤቱን መመዝገብ
+        ocr_res, created = OCRResult.objects.update_or_create(
             evidence=evidence,
             defaults={
                 'extracted_json': {
@@ -68,6 +69,17 @@ def trigger_ocr_vetting(evidence_id):
                 'is_fraudulent': is_fraud
             }
         )
+
+        # 7. አጠራጣሪ ከሆነ ሪስክ አሌርት መፍጠር
+        if is_fraud:
+            from audit.services import AuditService
+            AuditService.create_risk_alert(
+                campaign=campaign,
+                alert_type="OCR_FRAUD_DETECTION",
+                risk_level="HIGH",
+                ocr_result=ocr_res,  # እዚህ ጋር ስሙ 'ocr_res' መሆን አለበት
+                description=f"በሰነዱ ላይ አጠራጣሪ ቃላት ተገኝተዋል። keywords: {found_keywords}"
+            )
         
         # 7. STATUS ASSIGNMENT (ይህ ነው ዋናው ለውጥ)
         campaign.is_high_risk = is_fraud
