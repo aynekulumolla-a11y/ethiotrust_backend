@@ -1,6 +1,7 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from .schema import dashboard_summary_schema
 from rest_framework import status
 from django.utils.decorators import method_decorator
 
@@ -19,6 +20,7 @@ class DashboardSummaryAPIView(APIView):
     """
     permission_classes = [IsAuthenticated]
 
+    @dashboard_summary_schema
     def get(self, request):
         user = request.user
         dashboard_data = {}
