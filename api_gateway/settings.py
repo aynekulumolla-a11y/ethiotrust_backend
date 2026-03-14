@@ -10,45 +10,73 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.0/ref/settings/
 """
 
+import os
 from pathlib import Path
+from datetime import timedelta
+import environ  # <--- 1. ይሄ የግዴታ መኖር አለበት!
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
+# 2. Initialize environ
+env = environ.Env(
+    DEBUG=(bool, False)
+)
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# 3. .env ፋይል እንዲነበብ ማድረግ
+environ.Env.read_env(os.path.join(BASE_DIR, '.env'))
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.0/howto/deployment/checklist/
+# --- አሁን በ config ፋንታ በ env ተካቸው ---
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-re@x5k^fknb6pl034vg_7*_p3k+szy!1ft#b=79qvfjy%_ue5b'
+SECRET_KEY = env('SECRET_KEY')
+DEBUG = env('DEBUG')
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
-
-ALLOWED_HOSTS = []
-
+# ALLOWED_HOSTS ዝርዝር (List) ስለሚሆን እንዲህ ይነበባል
+ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['127.0.0.1', 'localhost'])
 
 # Application definition
 
 INSTALLED_APPS = [
+    # Django Built-in Apps
+    'jazzmin',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+
+    # Third-Party Apps
+    'drf_spectacular',
+    'django_otp',
+    'django_otp.plugins.otp_totp',
+    'rest_framework',
+    'rest_framework_simplejwt',
+    'rest_framework_simplejwt.token_blacklist',
+    
+    'corsheaders',
+
+    # Local Apps (የአንተ ሞጁሎች)
+    'core.apps.CoreConfig',
+    'identity.apps.IdentityConfig',
+    'campaigns',
+    'payments',
+    'audit',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
+    'core.middleware.LowercaseEmailMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'django_otp.middleware.OTPMiddleware',
 ]
-
+CORS_ALLOW_ALL_ORIGINS = True
 ROOT_URLCONF = 'api_gateway.urls'
 
 TEMPLATES = [
@@ -75,11 +103,68 @@ WSGI_APPLICATION = 'api_gateway.wsgi.application'
 
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': env('DB_NAME'),         # config ፋንታ env ተጠቀም
+        'USER': env('DB_USER'),
+        'PASSWORD': env('DB_PASSWORD'),
+        'HOST': env('DB_HOST'),
+        'PORT': env.int('DB_PORT', default=5432), # Port ቁጥር ስለሚሆን int መሆን አለበት
     }
 }
 
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
+    ),
+    'DEFAULT_PERMISSION_CLASSES': [
+        'rest_framework.permissions.IsAuthenticated',
+    ],
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '310/day',
+        'user': '1000/day',
+        'burst': '10/minute',
+        'auth_attempt': '5/minute',
+    },
+    'DEFAULT_FILTER_BACKENDS': [
+        'django_filters.rest_framework.DjangoFilterBackend',
+        'rest_framework.filters.SearchFilter',
+        'rest_framework.filters.OrderingFilter',
+    ],
+}
+
+
+# --- 1. Celery Configuration ---
+# 'redis' የሚለው ስም በ docker-compose ላይ ካለው የሰርቪስ ስም ጋር አንድ መሆን አለበት
+# REDIS_URLን ከ env መሳብ ይመረጣል፣ ከሌለ ግን ዲፎልቱን እንሰጠዋለን
+REDIS_URL = env('REDIS_URL', default='redis://redis:6379/0')
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+
+CELERY_BROKER_URL = REDIS_URL
+CELERY_RESULT_BACKEND = REDIS_URL
+CELERY_TIMEZONE = "Africa/Addis_Ababa"
+CELERY_TASK_TRACK_STARTED = True
+CELERY_TASK_TIME_LIMIT = 30 * 60  # ለ OCR ቢበዛ 30 ደቂቃ
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+
+# --- 2. Redis Cache Configuration (ይህንን ብቻ ተጠቀም!) ---
+# ከታች የነበረውን 'LocMemCache' አጥፋውና በዚህ ተካው
+CACHES = {
+    "default": {
+        "BACKEND": "django_redis.cache.RedisCache",
+        "LOCATION": env('REDIS_CACHE_URL', default='redis://redis:6379/1'),
+        "OPTIONS": {
+            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+        }
+    }
+}
 
 # Password validation
 # https://docs.djangoproject.com/en/5.0/ref/settings/#auth-password-validators
@@ -104,20 +189,103 @@ AUTH_PASSWORD_VALIDATORS = [
 # https://docs.djangoproject.com/en/5.0/topics/i18n/
 
 LANGUAGE_CODE = 'en-us'
-
-TIME_ZONE = 'UTC'
-
+TIME_ZONE = 'Africa/Addis_Ababa' 
 USE_I18N = True
-
 USE_TZ = True
 
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.0/howto/static-files/
 
+
 STATIC_URL = 'static/'
+STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
+
+MEDIA_URL = '/media/'
+MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.0/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+AUTH_USER_MODEL = 'identity.User'
+# --- FAYDA API SETTINGS ---
+# በ .env ላይ የጻፍናቸውን መረጃዎች እዚህ ጋር እናገናኛለን
+FAYDA_BASE_URL = env('FAYDA_BASE_URL', default='https://api.fayda.gov.et/v1')
+FAYDA_API_KEY = env('FAYDA_API_KEY', default='')
+CHAPA_SECRET_KEY = env('CHAPA_SECRET_KEY')
+CHAPA_PUBLIC_KEY = env('CHAPA_PUBLIC_KEY')
+
+# --- JWT SETTINGS (ለ Identity ሞጁል አስፈላጊ ነው) ---
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True, # ይህንን True አድርገው
+    'ALGORITHM': 'HS256',
+    'AUTH_HEADER_TYPES': ('Bearer',),
+    'USER_ID_FIELD': 'user_id',  # ይህንን ጨምር! ምክንያቱም ሞዴልህ ላይ user_id ስላልከው
+    'USER_ID_CLAIM': 'user_id',
+}
+
+# settings.py
+
+EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+
+# 2. የሰርቨር ኮንፊገሬሽን
+EMAIL_HOST = env('EMAIL_HOST', default='smtp.gmail.com')
+EMAIL_PORT = env.int('EMAIL_PORT', default=587)
+EMAIL_USE_TLS = True
+
+# 3. ከ .env የሚመጡ መረጃዎች
+# ማሳሰቢያ፡ በ .env ላይ ላለው EMAIL_HOST_PASSWORD የግዴታ 'App Password' መጠቀም አለብህ
+EMAIL_HOST_USER = env('EMAIL_HOST_USER')
+EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD')
+
+# 4. Branding (ስም እና ኢሜይል እንዲታይ)
+# በ .env ላይ የሰጠኸው "EthioTrust Aynekulu.molla@astu.edu.et" 
+# በኢሜይል ፎርማት "EthioTrust <Aynekulu.molla@astu.edu.et>" መሆን አለበት
+DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL')
+
+GOOGLE_CLIENT_ID = env('GOOGLE_CLIENT_ID', default='')
+GOOGLE_CLIENT_SECRET = env('GOOGLE_CLIENT_SECRET', default='')
+FACEBOOK_APP_ID = env('FACEBOOK_APP_ID', default='')
+FACEBOOK_APP_SECRET = env('FACEBOOK_APP_SECRET', default='')
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'EthioTrust Platform API 🇪🇹',
+    'DESCRIPTION': (
+        '## EthioTrust Backend Service\n'
+        'ይህ API የ EthioTrust ፕላትፎርም ዋና የጀርባ አጥንት ነው።\n\n'
+        '### 🔑 Authentication\n'
+        'አብዛኛዎቹ Endpoints የ **JWT Bearer Token** ይፈልጋሉ። '
+        'መጀመሪያ `/auth/login/` ላይ ገብተው Token ካገኙ በኋላ "Authorize" የሚለውን ቁልፍ ይጠቀሙ።'
+    ),
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_PATCH': True,
+    
+    # --- ይህ መስመር ነው ስህተቱን የሚፈታው ---
+    'SERVE_PERMISSIONS': ['rest_framework.permissions.AllowAny'], 
+    
+    # ---------------------------------------
+
+    'SWAGGER_UI_SETTINGS': {
+        'deepLinking': True,
+        'persistAuthorization': True,
+        'displayOperationId': False,
+        'defaultModelsExpandDepth': 1,
+        'defaultModelExpandDepth': 1,
+        'filter': True,
+    },
+    
+    'SECURITY': [{'jwtAuth': []}],
+    'APPEND_COMPONENTS': {
+        "securitySchemes": {
+            "jwtAuth": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "JWT",
+            }
+        }
+    },
+}

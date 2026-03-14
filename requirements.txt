@@ -1,6 +1,7 @@
-# Django Core
+# Django Core & Server
 Django==5.0.2
-
+gunicorn==21.2.0
+django-environ
 # Database Driver
 psycopg2-binary==2.9.9
 
@@ -8,26 +9,39 @@ psycopg2-binary==2.9.9
 djangorestframework==3.14.0
 django-cors-headers==4.3.1
 
-# Authentication & JWT (For Secure Login)
+# Authentication & JWT
 djangorestframework-simplejwt==5.3.1
 dj-rest-auth==5.0.2
 django-allauth==0.61.1
 
-# Background Tasks (For PoD Compliance & Locking)
+# MFA / 2FA
+pyotp==2.9.0
+django-otp==1.5.0
+qrcode==7.4.2
+
+# Background Tasks
 celery==5.3.6
 redis==5.0.1
 django-redis==5.4.0
 
 # API Documentation (Swagger)
-drf-spectacular==0.27.1
+drf-spectacular==0.27.2
 
-# Image Handling (For Campaign Documents)
+# Image Handling
 Pillow==10.2.0
+pytesseract==0.3.10
+pdf2image==1.16.3
 
 # Security & Utilities
 python-decouple==3.8
 requests==2.31.0
 django-ratelimit==4.1.0
-
-# Environment Variables
 python-dotenv==1.0.1
+django-filter==24.2
+
+# Testing
+pytest==8.0.0
+pytest-django==4.8.0
+pytest-mock==3.12.0
+
+django-jazzmin==2.6.0

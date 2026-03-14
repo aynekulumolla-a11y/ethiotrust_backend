@@ -12,12 +12,7 @@ env/
 venv/
 ENV/
 
-# Docker
-docker-compose.yml
-Dockerfile
-.dockerignore
-
-# Database
+# Database (አስፈላጊ አይደለም)
 *.sqlite3
 postgres_data/
 
