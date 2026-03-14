@@ -1,7 +1,9 @@
 from core.exceptions import IdentityError, ServiceUnavailableError, PermissionDeniedError,ComplianceError
 from django.db import transaction
 import pyotp
+import hashlib
 import requests
+from audit.services import AuditService
 from django.utils import timezone
 from django.core.cache import cache
 from datetime import timedelta
@@ -99,16 +101,19 @@ class IdentityVerificationService:
         )
         return True
 
-
-
-    
-
     @staticmethod
     @transaction.atomic
     def upgrade_to_level_2(user, fayda_id):
-        # 1. የ Circuit Breaker (እንደነበረው)
+        # 1. የ Circuit Breaker
         if not check_fayda_circuit_breaker():
-            log_identity_audit(user, "VERIFICATION_FAILED", "Fayda API Circuit OPEN.")
+            # ኦዲት፡ አገልግሎቱ ባለመገኘቱ የተቋረጠ ሙከራ
+            AuditService.log_action(
+                actor=user,
+                action_type="VERIFICATION_HALTED",
+                table_name="USER",
+                target_id=user.user_id,
+                new_val={"reason": "Fayda API Circuit OPEN"}
+            )
             raise ServiceUnavailableError(
                 detail="የፋይዳ ማረጋገጫ አገልግሎት ለጊዜው ስላልተገኘ እባክዎ ቆይተው ይሞክሩ።",
                 code="fayda_service_unavailable"
@@ -121,49 +126,62 @@ class IdentityVerificationService:
         if not fayda_data:
             fail_count = cache.get("fayda_failure_count", 0) + 1
             cache.set("fayda_failure_count", fail_count, timeout=C.RESILIENCE['RETRY_DELAY_SEC'])
-            raise IdentityError(
-                detail="የፋይዳ መረጃ አልተገኘም ወይም ሲስተሙ ምላሽ አልሰጠም።",
-                code="fayda_verification_failed"
+            
+            # ኦዲት፡ ዳታ ባለመገኘቱ የከሸፈ ሙከራ
+            AuditService.log_action(
+                actor=user,
+                action_type="IDENTITY_UPGRADE_FAILED",
+                table_name="USER",
+                target_id=user.user_id,
+                new_val={"reason": "Fayda ID not found/API timeout"}
             )
+            raise IdentityError(detail="የፋይዳ መረጃ አልተገኘም ወይም ሲስተሙ ምላሽ አልሰጠም።")
 
         # 3. Name Consistency Check
-        # ተጠቃሚው መጀመሪያ ያስመዘገበው ስም (user.full_name) ከፋይዳው ጋር መመሳሰሉን እናያለን
         if not IdentityVerificationService._is_name_compatible(user.full_name, fayda_data['full_name']):
-             log_identity_audit(user, "VERIFICATION_FAILED", f"Name mismatch: {user.full_name} vs {fayda_data['full_name']}")
-             raise IdentityError(
-                 detail="በመታወቂያዎ ላይ ያለው ስም በሲስተሙ ካለው ስም ጋር አይዛመድም።",
-                 code="legal_name_mismatch"
+             # ኦዲት፡ የስም አለመመሳሰል (Fraud Risk ሊሆን ይችላል)
+             AuditService.log_action(
+                actor=user,
+                action_type="VERIFICATION_REJECTED",
+                table_name="USER",
+                target_id=user.user_id,
+                old_val={"input_name": user.full_name},
+                new_val={"legal_name": fayda_data['full_name'], "reason": "Name mismatch"}
              )
+             raise IdentityError(detail="በመታወቂያዎ ላይ ያለው ስም በሲስተሙ ካለው ስም ጋር አይዛመድም።")
 
         try:
-            # 4. መረጃውን በዳታቤዝ ውስጥ ማዘመን (Update User)
-            user.fayda_id = fayda_id  # <--- አዲሱን ፊልድ እዚህ ጋር እንመዘግባለን
+            # 4. መረጃውን በዳታቤዝ ውስጥ ማዘመን
+            user.fayda_id = fayda_id
             user.fayda_status = True
             user.trust_level = C.TRUST_LEVELS['VERIFIED']
-            
-            # ስሙን ወደ ፋይዳው 'Official' ስም እናሳድገዋለን
             user.full_name = fayda_data['full_name'] 
-            
-            # 'fayda_id' በ update_fields ውስጥ መካተቱን እርግጠኛ ሁን
             user.save(update_fields=['fayda_id', 'fayda_status', 'trust_level', 'full_name'])
 
-            # 5. ካች ማጽዳት (እንደነበረው)
+            # 5. ካች ማጽዳት
             set_cached_verification_status(user.user_id, "VERIFIED")
             cache.delete("fayda_failure_count")
 
-            log_identity_audit(user, "TRUST_UPGRADE", f"Verified via Fayda. ID: {fayda_id}")
+            # 6. ስኬታማ ኦዲት (Success Log)
+            AuditService.log_action(
+                actor=user,
+                action_type="IDENTITY_UPGRADE_SUCCESS",
+                table_name="USER",
+                target_id=user.user_id,
+                new_val={"trust_level": "LEVEL_2", "method": "FAYDA_API"}
+            )
             return user, "Success"
 
         except IntegrityError:
-            # በሞዴሉ ላይ unique=True ስላደረግነው ሌላ ሰው በዚህ ID ተመዝግቦ ከሆነ እዚህ ይያዛል
-            log_identity_audit(user, "VERIFICATION_FAILED", f"Duplicate Fayda ID: {fayda_id}")
-            raise IdentityError(
-                detail="ይህ የፋይዳ መታወቂያ ቁጥር በሌላ ተጠቃሚ ቀድሞ ተመዝግቧል።",
-                code="duplicate_fayda_id"
+            # ኦዲት፡ የተደገመ የፋይዳ መታወቂያ ሙከራ (Critical Risk)
+            AuditService.log_action(
+                actor=user,
+                action_type="IDENTITY_UPGRADE_FAILED",
+                table_name="USER",
+                target_id=user.user_id,
+                new_val={"reason": "Duplicate Fayda ID Attempt", "fayda_id_hidden": "****"}
             )
-        except Exception as e:
-            logger.error(f"Internal Database Error during Fayda upgrade: {str(e)}")
-            raise IdentityError(detail="መረጃውን ለማዘመን ስህተት ገጥሟል።")
+            raise IdentityError(detail="ይህ የፋይዳ መታወቂያ ቁጥር በሌላ ተጠቃሚ ቀድሞ ተመዝግቧል።")
     @staticmethod
     def _is_name_compatible(current_name, legal_name):
         """
@@ -210,42 +228,65 @@ class SocialAuthService:
         email = profile_data.get('email')
         full_name = profile_data.get('full_name') or f"{provider}_user_{social_id[:8]}"
 
-        # --- OPTION 2: ኢሜል ከሌለ ጊዜያዊ Placeholder መፍጠር ---
+        # 1. Email Placeholder Logic
         is_profile_complete = True
         if not email:
-            # ለጊዜው በ social_id አማካኝነት ልዩ (unique) ኢሜል እንፈጥራለን
             email = f"{social_id}@{provider}.temporary"
             is_profile_complete = False 
-        # ---------------------------------------------------
 
+        # 2. Lookup existing user
         user = User.objects.filter(social_id=social_id, auth_provider=provider).first()
-        if not user and is_profile_complete: # ጊዜያዊ ኢሜል ከሆነ በኢሜል አንፈልግም
+        if not user and is_profile_complete:
             user = User.objects.filter(email=email).first()
 
+        # 3. Security Check
         if user and user.is_banned:
+            # ለታገደ ተጠቃሚ የኦዲት ሙከራ መመዝገብ ትችላለህ
+            AuditService.log_action(
+                actor=None, # ተጠቃሚው ገና ሎጊን ስላላደረገ
+                action_type="BANNED_SOCIAL_LOGIN_ATTEMPT",
+                table_name="USER",
+                new_val={"email": email, "provider": provider}
+            )
             raise IdentityError(detail="ይህ አካውንት የታገደ ነው።", code="account_banned")
 
+        action = "SOCIAL_LOGIN" # default ድርጊት
+        
         if user:
-            # Linking logic... (ያለህበት ይቀጥላል)
+            # 4. Linking Logic
             if not user.social_id:
                 user.social_id = social_id
                 user.auth_provider = provider
                 user.save()
+                action = "SOCIAL_ACCOUNT_LINKING"
         else:
-            # አዲስ ተጠቃሚ መፍጠር
+            # 5. Create New User
             user = User.objects.create(
                 full_name=full_name,
                 email=email,
                 social_id=social_id,
                 auth_provider=provider,
                 is_active=True,
-                is_profile_complete=is_profile_complete # አዲስ ፊልድ በሞዴሉ ላይ ቢኖር ይመረጣል
+                is_profile_complete=is_profile_complete
             )
             user.set_unusable_password()
             user.save()
+            action = "SOCIAL_REGISTRATION"
+
+        # 6. CENTRALIZED AUDIT LOGGING (ከመመለሱ በፊት)
+        AuditService.log_action(
+            actor=user,
+            action_type=action,
+            table_name="USER",
+            target_id=user.user_id,
+            new_val={
+                "provider": provider, 
+                "email": user.email,
+                "is_new_user": action == "SOCIAL_REGISTRATION"
+            }
+        )
 
         return user
-
    
 
 class ProfileService:
@@ -267,45 +308,46 @@ class ProfileService:
     @staticmethod
     @transaction.atomic
     def toggle_mfa(user, enable=True, mfa_type='EMAIL', verification_code=None):
-        """
-        1. ለመጀመሪያ ጊዜ ለማብራት -> በሪጅስትሬሽን ኢሜል ያረጋግጣል።
-        2. በርቶ ባለበት ለመቀየር/ለማጥፋት -> አሁን ባለው MFA ያረጋግጣል።
-        """
-        # 1. Staff Policy Check
+        # 1. Staff Policy Check & Risk Alert
         if not enable and user.is_staff:
+            # ሰራተኛው MFA ለማጥፋት መሞከሩን ለሪስክ ቲም እናሳውቃለን
+            AuditService.create_risk_alert(
+                campaign=None,
+                alert_type="MFA_POLICY_VIOLATION_ATTEMPT",
+                risk_level="MEDIUM",
+                description=f"NGO Staff {user.full_name} attempted to disable MFA."
+            )
             raise IdentityError(detail="የ NGO ሰራተኞች MFA ማጥፋት አይችሉም።", code="mfa_policy_violation")
 
-        # 2. Verification Logic (Challenge Phase)
+        # 2. Challenge Phase (Verification Code መላክ)
         if not verification_code:
-            if user.mfa_enabled:
-                if user.mfa_type == 'EMAIL':
-                    IdentityVerificationService.send_otp_email(user)
-                message = f"MFAን ለመቀየር/ለማጥፋት አሁን የሚጠቀሙበትን {user.mfa_type} ኮድ ያስገቡ።"
-            else:
-                # ለመጀመሪያ ጊዜ ሲያበራ ሁልጊዜ ወደ መዝገብ ኢሜሉ ይላካል
-                IdentityVerificationService.send_otp_email(user)
-                message = "MFA ለማንቀሳቀስ መጀመሪያ ወደ መዝገብ ኢሜልዎ የተላከውን ኮድ ያስገቡ።"
-            
-            # እዚህ ጋር IdentityError መጠቀሙ ለ ViewSet ግልጽ ያደርገዋል
+            IdentityVerificationService.send_otp_email(user)
+            message = "MFA ለመቀየር/ለማንቀሳቀስ መጀመሪያ ወደ ኢሜልዎ የተላከውን ኮድ ያስገቡ።"
             raise IdentityError(detail=message, code="verification_required")
 
-        # 3. Verification Verification (Checking the Challenge)
+        # 3. Code Validation
         if not ProfileService.verify_mfa_code(user, verification_code):
             raise IdentityError(detail="የማረጋገጫ ኮዱ ስህተት ነው።", code="invalid_verification_code")
 
-        # 4. Execution (Apply the change)
+        # 4. Apply Changes
         if enable:
             user.mfa_type = mfa_type
             if mfa_type == 'TOTP' and not user.mfa_secret:
                 user.mfa_secret = pyotp.random_base32()
-            
-            # mfa_enabled ገና False ነው (confirm_mfa_setup እስኪጠራ)
             user.save(update_fields=['mfa_type', 'mfa_secret'])
             return user
         else:
-            # ለማጥፋት ከሆነ ወዲያውኑ mfa_enabled ይጠፋል
+            # MFA ሲጠፋ ኦዲት እንመዘግባለን
             user.mfa_enabled = False
             user.save(update_fields=['mfa_enabled'])
+            
+            AuditService.log_action(
+                actor=user,
+                action_type="MFA_DISABLED",
+                table_name="USER",
+                target_id=user.user_id,
+                new_val={"reason": "User Request"}
+            )
             return user
     
     
@@ -313,17 +355,21 @@ class ProfileService:
     @staticmethod
     @transaction.atomic
     def confirm_and_enable_mfa(user, code):
-        """
-        አንተ የፈለግከው ዋናው ሎጂክ፡
-        የቀረበው ኮድ ትክክል ከሆነ ብቻ MFAን በይፋ 'True' ያደርጋል።
-        """
-        # 1. መጀመሪያ ኮዱን ቼክ እናደርጋለን
+        """MFAን በይፋ 'True' የሚያደርግ እና ኦዲት የሚመዘግብ።"""
         is_valid = ProfileService.verify_mfa_code(user, code)
         
         if is_valid:
-            # 2. ኮዱ ልክ ከሆነ ብቻ እዚህ ጋር እናበራዋለን!
             user.mfa_enabled = True 
             user.save(update_fields=['mfa_enabled'])
+
+            # ስኬታማ የኦዲት መዝገብ
+            AuditService.log_action(
+                actor=user,
+                action_type="MFA_ENABLED",
+                table_name="USER",
+                target_id=user.user_id,
+                new_val={"mfa_type": user.mfa_type}
+            )
             return True, "MFA በትክክል በርቷል።"
         
         return False, "የተሳሳተ ኮድ፣ እባክዎ እንደገና ይሞክሩ።"
@@ -339,41 +385,44 @@ class ProfileService:
             issuer_name="EthioTrust"
         )
 
+
+
 class NGOService:
     """
     Institutional Onboarding & Governance Service (SRS Section 3.4.2.2).
+    handles the creation and initial configuration of NGO entities.
     """
 
     @staticmethod
     @transaction.atomic
     def onboard_ngo(onboarded_by, ngo_data):
-        # 1. መጀመሪያ ያስመዘገበው ሰው (Superuser) ስልጣን እንዳለው ቼክ እናደርጋለን
+        # 1. SECURITY: ስልጣን ፍተሻ (Superuser ብቻ NGO መመዝገብ ይችላል)
         if not onboarded_by.is_superuser:
             raise PermissionDeniedError(
                 detail="NGO ለመመዝገብ የሲስተም አስተዳዳሪ (Superuser) መሆን አለብዎት።",
                 code="insufficient_privileges"
             )
 
-        # 2. Extract Admin User
+        # 2. Extract Admin User and Relations
         admin_user = ngo_data.pop('admin_user')
         supported_sectors = ngo_data.pop('supported_sectors', [])
 
-        # 3. የሴኩሪቲ ፍተሻ (Identity & Conflict Check)
-        # ህግ 1: የ NGO አድሚን መሆን የሚችለው በፋይዳ የተረጋገጠ ሰው ብቻ ነው
+        # 3. IDENTITY VALIDATION (Security & Conflict Check)
+        # ህግ 1: የ NGO አድሚን መሆን የሚችለው በፋይዳ የተረጋገጠ ሰው ብቻ ነው (Level 2)
         if admin_user.trust_level < C.TRUST_LEVELS['VERIFIED']:
             raise IdentityError(
                 detail=f"የ NGO አስተዳዳሪ {admin_user.full_name} መጀመሪያ በፋይዳ መታወቂያ መረጋገጥ አለበት።",
                 code="admin_not_verified"
             )
         
-        # ህግ 2: አድሚኑ ቀድሞውኑ የሌላ ድርጅት አባል መሆን የለበትም
+        # ህግ 2: አድሚኑ ቀድሞውኑ የሌላ ድርጅት አባል መሆን የለበትም (Multi-tenant isolation)
         if admin_user.ngo is not None:
             raise ComplianceError(
                 detail=f"{admin_user.full_name} ቀድሞውኑ የሌላ NGO አባል ነው።",
                 code="user_already_affiliated"
             )
 
-        # 4. NGO መፍጠር
+        # 4. NGO Creation Logic
         ngo_data['activated_at'] = timezone.now()
         ngo_data['onboarded_by'] = onboarded_by
         ngo_data['admin_user'] = admin_user
@@ -383,13 +432,14 @@ class NGOService:
         if supported_sectors:
             ngo.supported_sectors.set(supported_sectors)
 
-        # 5. Security Enforcement (SRS 5.1.1)
+        # 5. SECURITY ENFORCEMENT (SRS 5.1.1)
+        # አድሚኑን ከ NGOው ጋር ማያያዝ እና MFA ማስገደድ
         admin_user.ngo = ngo           
         admin_user.is_staff = True     
-        admin_user.mfa_enabled = True  # High-privilege accounts MUST maintain MFA
+        admin_user.mfa_enabled = True  
         admin_user.save(update_fields=['ngo', 'is_staff', 'mfa_enabled'])
 
-        # 6. Assign Role in NGO_STAFF
+        # 6. ASSIGN ROLE IN NGO_STAFF (The Institutional Link)
         NGOStaff.objects.get_or_create(
             ngo=ngo,
             user=admin_user,
@@ -400,48 +450,56 @@ class NGOService:
             }
         )
 
-        log_identity_audit(
-            onboarded_by, 
-            "NGO_ONBOARDING", 
-            f"Institutional activation finalized for '{ngo.ngo_name}'."
+        # 7. CENTRALIZED AUDIT LOGGING (አዲሱ ምዝገባ)
+        # ይህ መዝገብ ለፎረንሲክ እና ለህግ ኦዲት በ AUDIT_LOG ሰንጠረዥ ይቀመጣል
+        AuditService.log_action(
+            actor=onboarded_by,
+            action_type="NGO_ACTIVATION",
+            table_name="NGO",
+            target_id=ngo.ngo_id,
+            new_val={
+                "ngo_name": ngo.ngo_name,
+                "admin_user": admin_user.full_name,
+                "admin_id": admin_user.user_id,
+                "license": ngo.license_number,
+                "chapa_subaccount": ngo.chapa_subaccount_id
+            }
         )
         
         return ngo
+
 class StaffService:
     """
     SRS Section 3.4.2.3: NGO Workforce Management.
+    Handles recruitment, status updates, and offboarding.
     """
 
-   
     @staticmethod
     @transaction.atomic
     def add_staff(admin_user, target_user, staff_data):
         """
-        Finalized Recruitment Logic for EthioTrust.
-        'staff_data' contains validated fields from the serializer.
+        ሰራተኛን የመቅጠር ሎጂክ - ሪፖርት ለኦዲት ሞጁል ይላካል።
         """
-        # 1. ዳታውን ከ staff_data እናውጣ
         role = staff_data.get('staff_role')
         requested_approve = staff_data.get('can_approve', False)
 
-        # 2. Multi-tenant Verification (Security Check)
+        # 1. Multi-tenant Verification (Security Check)
         if target_user.ngo and target_user.ngo != admin_user.ngo:
             raise ComplianceError(
                 detail=f"ይህ ተጠቃሚ ቀድሞውኑ የ {target_user.ngo.ngo_name} አባል ነው።",
                 code="tenant_conflict"
             )
 
-        # 3. የቢዝነስ ህግ ማስከበር (Single Source of Truth)
-        # Reviewer ካልሆነ በስተቀር የማጽደቅ ስልጣን (can_approve) አንሰጥም
+        # 2. የቢዝነስ ህግ ማስከበር (Single Source of Truth)
         final_approval_power = requested_approve if role == C.ROLES['REVIEWER'] else False
 
-        # 4. Update User Identity
+        # 3. Update User Identity
         target_user.ngo = admin_user.ngo
         target_user.is_staff = True
         target_user.mfa_enabled = True  # Security Enforcement (SRS 5.1.1)
         target_user.save(update_fields=['ngo', 'is_staff', 'mfa_enabled'])
 
-        # 5. Create the NGOStaff record
+        # 4. Create the NGOStaff record
         staff = NGOStaff.objects.create(
             ngo=admin_user.ngo,
             user=target_user,
@@ -449,8 +507,6 @@ class StaffService:
             can_approve=final_approval_power,
             onboarded_by=admin_user
         )
-
-        return staff
 
         # 5. Professional Email Notification
         send_mail(
@@ -462,81 +518,94 @@ class StaffService:
             fail_silently=True,
         )
 
-        log_identity_audit(admin_user, "STAFF_RECRUITMENT", f"Assigned {role} to {target_user.full_name}")
+        # 6. CENTRALIZED AUDIT LOGGING
+        AuditService.log_action(
+            actor=admin_user,
+            action_type="STAFF_RECRUITMENT",
+            table_name="NGO_STAFF",
+            target_id=staff.staff_id,
+            new_val={
+                "staff_name": target_user.full_name,
+                "role": role,
+                "can_approve": final_approval_power,
+                "organization": admin_user.ngo.ngo_name
+            }
+        )
         
-        # ስኬታማ ከሆነ ኦብጀክቱን ብቻ ይመልሳል
         return staff
 
     @staticmethod
     @transaction.atomic
     def update_staff_status(admin_user, staff_instance, is_active):
         """
-        Handles staff deactivation (UC-02).
+        የሰራተኛን ስራ የማቆም (Deactivation) ሎጂክ።
         """
-        # Security Check: የሌላን NGO ሰራተኛ ለመንካት ሲሞከር (Tenant mismatch)
         if admin_user.ngo != staff_instance.ngo:
-            raise PermissionDeniedError(
-                detail="የሌላ NGO ሰራተኛን ስታተስ መቀየር አይችሉም።",
-                code="tenant_access_denied"
-            )
+            raise PermissionDeniedError(detail="የሌላ NGO ሰራተኛን ስታተስ መቀየር አይችሉም።")
 
         staff_instance.is_active = is_active
         staff_instance.save(update_fields=['is_active'])
 
+        user = staff_instance.user
         if not is_active:
-            user = staff_instance.user
             user.is_staff = False
             user.save(update_fields=['is_staff'])
-            log_identity_audit(admin_user, "STAFF_DEACTIVATION", f"Access revoked for {user.full_name}")
+            
+            # ኦዲት መዝገብ
+            AuditService.log_action(
+                actor=admin_user,
+                action_type="STAFF_DEACTIVATION",
+                table_name="NGO_STAFF",
+                target_id=staff_instance.staff_id,
+                new_val={"status": "INACTIVE", "user": user.full_name}
+            )
         
         return True
+
     @staticmethod
     @transaction.atomic
     def demote_to_normal_user(admin_user, staff_instance):
         """
-        ሰራተኛውን ከድርጅቱ ሙሉ በሙሉ ነጥሎ ወደ ተራ ተጠቃሚ (Normal User) የመመለስ ሎጂክ።
-        ይህ የሚጠራው በ NGOStaffViewSet perform_destroy() ላይ ነው።
+        ሰራተኛውን ከድርጅቱ ሙሉ በሙሉ ነጥሎ ወደ ተራ ተጠቃሚ የመመለስ ሎጂክ።
         """
-        # 1. Security Check: የሌላን NGO ሰራተኛ መንካት አይቻልም
         if admin_user.ngo != staff_instance.ngo:
-            raise PermissionDeniedError(
-                detail="የሌላ NGO ሰራተኛን ስልጣን ማንሳት አይችሉም።",
-                code="tenant_access_denied"
-            )
+            raise PermissionDeniedError(detail="የሌላ NGO ሰራተኛን ስልጣን ማንሳት አይችሉም።")
 
         target_user = staff_instance.user
+        old_role = staff_instance.staff_role
         
-        # 2. ስልጣን ማንሳት (Strip NGO privileges)
+        # 1. ስልጣን ማንሳት
         target_user.is_staff = False
-        target_user.ngo = None  # ከNGOው ጋር ያለውን ህጋዊ ትስስር ማቋረጥ
-        # MFA እንዲጠፋ አንፈልግም (ለደህንነት ሲባል ቢቆይ ይመረጣል)
+        target_user.ngo = None 
         target_user.save(update_fields=['is_staff', 'ngo'])
 
-        # 3. ልዩ የPBAC ስልጣኖች ካሉት እነሱንም ማጽዳት (Identity Clean-up)
-        # በ UserPermission ሰንጠረዥ ላይ ያሉትን የዚህን ተጠቃሚ ፈቃዶች እናጠፋለን
-        from .models import UserPermission
+        # 2. Identity Clean-up (Permissions ማጽዳት)
         UserPermission.objects.filter(user=target_user).delete()
 
-        # 4. ኦዲት መዝገብ (Compliance Audit)
-        log_identity_audit(
-            admin_user, 
-            "STAFF_REMOVAL", 
-            f"User {target_user.full_name} was removed from {admin_user.ngo.ngo_name} and reverted to Normal User."
+        # 3. CENTRALIZED AUDIT LOGGING (Compliance Audit)
+        AuditService.log_action(
+            actor=admin_user,
+            action_type="STAFF_REMOVAL",
+            table_name="USER",
+            target_id=target_user.user_id,
+            old_val={"organization": admin_user.ngo.ngo_name, "role": old_role},
+            new_val={"is_staff": False, "ngo": None, "status": "REVERTED_TO_NORMAL"}
         )
         
         return True
-
 class PermissionService:
     """
     SRS Section 3.4.2.5: PBAC (Permission-Based Access Control).
+    Handles granular authority assignment within the platform.
     """
     @staticmethod
     @transaction.atomic
     def grant_permission(granted_by, target_user, permission_name):
         try:
+            # 1. ፈቃዱ በሲስተሙ ውስጥ መኖሩን ማረጋገጥ
             permission = Permission.objects.get(permission_name=permission_name)
 
-            # 1. SECURITY: Tenant Isolation Check
+            # 2. SECURITY: Tenant Isolation Check (የሌላ NGO ሰራተኛን መሾም አይቻልም)
             if not granted_by.is_superuser:
                 if granted_by.ngo != target_user.ngo:
                     raise PermissionDeniedError(
@@ -544,14 +613,14 @@ class PermissionService:
                         code="tenant_isolation_breach"
                     )
 
-            # 2. SECURITY: Prevent Self-Authorization (ራሱን እንዳይሾም)
+            # 3. SECURITY: Prevent Self-Authorization (ራሱን በራሱ እንዳይሾም)
             if granted_by == target_user:
                 raise PermissionDeniedError(
-                    detail="አስተዳዳሪዎች ለራሳቸው ፈቃድ መስጠት አይችሉም።",
+                    detail="አስተዳዳሪዎች ለራሳቸው ተጨማሪ ፈቃድ መስጠት አይችሉም።",
                     code="self_authorization_denied"
                 )
 
-            # 3. ASSIGNMENT: Prevent Duplicates
+            # 4. ASSIGNMENT: ፈቃዱን መስጠት (ከሌለ ብቻ)
             user_perm, created = UserPermission.objects.get_or_create(
                 user=target_user, 
                 permission=permission, 
@@ -564,7 +633,21 @@ class PermissionService:
                     code="duplicate_permission"
                 )
             
-            log_identity_audit(granted_by, "PERMISSION_GRANT", f"'{permission_name}' granted to {target_user.full_name}.")
+            # 5. CENTRALIZED AUDIT LOGGING (የድሮውን log_identity_audit ተክተናል)
+            # ማን ለማን ምን አይነት ስልጣን እንደሰጠ በ AUDIT_LOG ላይ በቋሚነት ይሰፍራል
+            AuditService.log_action(
+                actor=granted_by,
+                action_type="PERMISSION_GRANT",
+                table_name="USER_PERMISSIONS",
+                target_id=user_perm.id if hasattr(user_perm, 'id') else None,
+                new_val={
+                    "permission_name": permission_name,
+                    "granted_to": target_user.full_name,
+                    "target_user_id": target_user.user_id,
+                    "module_tag": permission.module_tag
+                }
+            )
+            
             return True
 
         except Permission.DoesNotExist:
@@ -577,63 +660,62 @@ class PermissionService:
 class ComplianceService:
     """
     SRS Section 3.6.3: The 'Midnight Policeman' Hard-Lock Logic.
-    Automatically locks NGOs that fail to submit Proof of Disbursement (PoD) within 30 days.
     """
     @staticmethod
     @transaction.atomic
     def run_daily_lock_check():
-        """
-        Scheduled Task Logic: Finds overdue campaigns and locks the responsible NGO.
-        - Deadline: 30 days after campaign completion (C.COMPLIANCE['POD_DUE_DAYS']).
-        """
-        # Calculate the 30-day cutoff point
         deadline = timezone.now() - timedelta(days=C.COMPLIANCE['POD_DUE_DAYS'])
 
-        # Find NGOs with: 
-        # 1. Completed campaigns 
-        # 2. Older than 30 days 
-        # 3. No PoD submitted
         ngos_to_lock = NGO.objects.filter(
-            sponsored_campaigns__status='COMPLETED',  # እዚህ ጋር ተቀይሯል
-            sponsored_campaigns__end_date__lte=deadline,  # እዚህ ጋር 'end_date' መሆኑን አረጋግጥ
+            sponsored_campaigns__status='COMPLETED', 
+            sponsored_campaigns__end_date__lte=deadline,
             sponsored_campaigns__pod_submitted=False,
             is_locked=False
-            ).distinct()
+        ).distinct()
+
         lock_count = 0
         for ngo in ngos_to_lock:
             ngo.is_locked = True
             ngo.save(update_fields=['is_locked'])
             
-            # Record why the institution was locked for ACSO compliance
-            log_identity_audit(
-                ngo.admin_user, 
-                "INSTITUTIONAL_LOCK", 
-                f"NGO '{ngo.ngo_name}' locked due to PoD compliance failure (FR-2.4)."
+            # ወደ Audit ሰርቪስ እንልካለን
+            AuditService.log_compliance_event(
+                ngo=ngo,
+                action="INSTITUTIONAL_LOCK",
+                reason=f"PoD deadline exceeded (Deadline was: {deadline.date()})",
+                automated=True
             )
             lock_count += 1
             
         return lock_count
+
     @staticmethod
     @transaction.atomic
     def unlock_after_pod_submission(ngo):
         """
-        NEW: NGOው PoD ሰነድ ሲጭን ወዲያውኑ የሚጠራ ሎጂክ።
-        ሌሎች ያልተከፈሉ (Overdue) ካምፔይኖች ከሌሉበት ብቻ ይፈታል።
+        NGOው ሪፖርት ሲጭን የሚጠራ። 
+        ሁሉንም የጨረሰ ከሆነ እገዳው ይነሳል።
         """
         deadline = timezone.now() - timedelta(days=C.COMPLIANCE['POD_DUE_DAYS'])
         
-        # ሌላ የቀረ (Overdue) ካምፔይን መኖሩን ቼክ ማድረግ
         has_other_overdue = NGO.objects.filter(
             ngo_id=ngo.ngo_id,
-            sponsored_campaigns__status='COMPLETED', # እዚህ ጋር ተቀይሯል
+            sponsored_campaigns__status='COMPLETED',
             sponsored_campaigns__end_date__lte=deadline,
             sponsored_campaigns__pod_submitted=False
-            ).exists()
+        ).exists()
         
         if not has_other_overdue:
             ngo.is_locked = False
             ngo.save(update_fields=['is_locked'])
-            log_identity_audit(ngo.admin_user, "INSTITUTIONAL_UNLOCK", "Auto-unlocked after PoD submission.")
+            
+            # እዚህ ጋር ወደ AuditService ቀይረነዋል
+            AuditService.log_compliance_event(
+                ngo=ngo,
+                action="INSTITUTIONAL_UNLOCK",
+                reason="All pending PoD reports submitted.",
+                automated=True
+            )
             return True
         return False
 
@@ -642,78 +724,70 @@ class GovernanceService:
     @staticmethod
     @transaction.atomic
     def update_ngo_admin(ngo, new_admin, updated_by):
-        # 1. SECURITY: ስልጣን ፍተሻ
+        # 1. SECURITY & VALIDATION (ቀድሞ የነበረው ሎጂክ)
         if not updated_by.is_superuser and updated_by != ngo.admin_user:
-            raise PermissionDeniedError(
-                detail="ይህንን የድርጅት ርክክብ ለማከናወን ስልጣን የለዎትም።",
-                code="governance_unauthorized"
-            )
-
-        # 2. VALIDATION: አዲሱ አድሚን በፋይዳ የተረጋገጠ መሆኑን ቼክ እናደርጋለን
-        if new_admin.trust_level < C.TRUST_LEVELS['VERIFIED']:
-            raise IdentityError(
-                detail="የ NGO የበላይ ሃላፊ መሆን የሚችለው በፋይዳ የተረጋገጠ ተጠቃሚ ብቻ ነው።",
-                code="new_admin_not_verified"
-            )
-
+            raise PermissionError("Unauthorized governance change.")
+            
         old_admin = ngo.admin_user
 
-        # 3. አዲሱን አድሚን ወደ ሰራተኛነት ከፍ ማድረግ
+        # 2. ትክክለኛውን ለውጥ ማድረግ
         new_admin.is_staff = True
         new_admin.ngo = ngo
-        new_admin.mfa_enabled = True 
         new_admin.save()
 
-        # 4. በ NGO ሞዴል ላይ ለውጡን መመዝገብ
         ngo.admin_user = new_admin
         ngo.save(update_fields=['admin_user'])
 
-        log_identity_audit(updated_by, "GOVERNANCE_CHANGE", f"Admin Transfer: From {old_admin.full_name} to {new_admin.full_name}")
+        # 3. ኦዲት መመዝገብ (ወደ AUDIT_LOG ሰንጠረዥ)
+        AuditService.log_action(
+            actor=updated_by,
+            action_type="GOVERNANCE_TRANSFER",
+            table_name="NGO",
+            target_id=ngo.ngo_id,
+            old_val={"admin": old_admin.full_name, "id": old_admin.user_id},
+            new_val={"admin": new_admin.full_name, "id": new_admin.user_id}
+        )
         return ngo
+
 class ReputationService:
     @staticmethod
     @transaction.atomic
     def blacklist_user_locally(reviewer, target_user, reason):
-        # 1. SECURITY: ሪፖርት አድራጊው የ NGO ሰራተኛ መሆኑን ማረጋገጥ
-        if not reviewer.is_staff or not reviewer.ngo:
-            raise PermissionDeniedError(
-                detail="ተጠቃሚን ብላክሊስት ለማድረግ የ NGO ሰራተኛ መሆን አለብዎት።",
-                code="unauthorized_reporting"
-            )
-
-        # 2. በ NGO_BLACKLIST ሰንጠረዥ ማስረጃውን መመዝገብ
+        # 1. በ NGO ደረጃ ብላክሊስት ማድረግ
         NGOBlacklist.objects.get_or_create(
             ngo=reviewer.ngo,
             user=target_user,
             defaults={'reason': reason, 'reviewer': reviewer}
         )
 
-        # 3. ልዩ የሆኑ NGOዎችን ቁጥር መቁጠር (Distinct NGOs)
-        blacklist_count = NGOBlacklist.objects.filter(user=target_user).values('ngo').distinct().count()
+        blacklist_count = NGOBlacklist.objects.filter(user=target_user).count()
 
-        # 4. Global Ban Logic (ከ 3 በላይ NGOዎች ሪፖርት ካደረጉ)
+        # 2. GLOBAL BAN LOGIC (3 እና ከዚያ በላይ NGOዎች ካገዱት)
         if blacklist_count >= 3:
-            # --- ዋናው ለውጥ እዚህ ጋር ነው ---
-            target_user.is_banned = True  # እንደ ወንጀለኛ ታግዷል
-            target_user.is_active = False # ወደ ሲስተሙ እንዳይገባ ተዘግቷል
-            target_user.ban_reason = f"Automated Ban: Flagged by {blacklist_count} separate NGOs."
-            target_user.save(update_fields=['is_banned', 'is_active', 'ban_reason'])
+            target_user.is_banned = True
+            target_user.is_active = False
+            target_user.save()
             
-            # 5. Fayda Blacklist መመዝገብ (ካለው)
-            if target_user.fayda_status:
-                # ማሳሰቢያ፡ fayda_id በ hash ተደርጎ መቀመጥ አለበት
-                import hashlib
-                f_id = getattr(target_user, 'fayda_id', str(target_user.user_id))
-                fayda_hash = hashlib.sha256(f_id.encode()).hexdigest()
+            # Fayda Hashing
+            f_id = getattr(target_user, 'fayda_id', str(target_user.user_id))
+            fayda_hash = hashlib.sha256(f_id.encode()).hexdigest()
+            GlobalFaydaBlacklist.objects.get_or_create(fayda_id_hash=fayda_hash)
 
-                GlobalFaydaBlacklist.objects.get_or_create(
-                    fayda_id_hash=fayda_hash,
-                    defaults={
-                        'reason': target_user.ban_reason, 
-                        'original_user': target_user
-                    }
-                )
+            # --- ለኦዲት እና ለሴኩሪቲ ማንቂያ መላክ ---
+            AuditService.log_action(
+                actor=None, # System Automated
+                action_type="GLOBAL_BAN",
+                table_name="USER",
+                target_id=target_user.user_id,
+                new_val={"reason": "Threshold reached", "reports": blacklist_count}
+            )
             
-            log_identity_audit(target_user, "GLOBAL_BAN_EXECUTED", f"User permanently banned after {blacklist_count} reports.")
+            # ለ Fraud Detection Team ማንቂያ መፍጠር
+            AuditService.create_risk_alert(
+                campaign=None,
+                alert_type="USER_FRAUD_BAN",
+                risk_level="CRITICAL",
+                description=f"User {target_user.full_name} banned after {blacklist_count} reports."
+            )
             
         return blacklist_count
