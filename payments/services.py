@@ -7,13 +7,14 @@ from decimal import Decimal
 
 class PaymentService:
     @staticmethod
+    @staticmethod
     def initialize_donation(user, campaign, amount, is_anonymous, email, first_name, last_name):
         with transaction.atomic():
             # 1. ጊዜያዊ reference በመጠቀም መመዝገብ
             temp_ref = f"TEMP-{uuid.uuid4().hex[:10]}"
             
             donation = Donation.objects.create(
-                user=user if user.is_authenticated else None,
+                user=user if (user and user.is_authenticated) else None,
                 campaign=campaign,
                 amount=amount,
                 is_anonymous=is_anonymous,
@@ -27,17 +28,13 @@ class PaymentService:
             donation.save()
 
             # 3. የ Chapa Subaccount ID-ን ማግኘት
-            # በ NGO ሞዴልህ ላይ የጨመርከው ፊልድ እዚህ ጋር ጥቅም ላይ ይውላል
             subaccount_id = campaign.ngo.chapa_subaccount_id
 
             # 4. Chapaን መጥራት
             chapa = ChapaGateway()
-            
-            # ማሳሰቢያ፡ callback_url-ን በ settings.py ብታደርገው ይመረጣል
             callback_url = "https://your-api.com/api/payments/webhook/" 
             return_url = f"https://ethiotrust.org/campaigns/{campaign.id}/success"
             
-            # --- ማሻሻያ፡ subaccount_id አብሮ ይላካል ---
             chapa_res = chapa.initialize_payment(
                 amount=amount,
                 currency="ETB",
@@ -47,43 +44,56 @@ class PaymentService:
                 tx_ref=tx_ref,
                 callback_url=callback_url,
                 return_url=return_url,
-                subaccount_id=subaccount_id # Chapa 95/5 እንዲከፍል የሚያዘው ይህ ነው
+                subaccount_id=subaccount_id
             )
             
             if chapa_res.get('status') == 'success':
+                # --- ኦዲቱን እዚህ ጋር ነው የምንጨምረው ---
+                # Chapa በስኬት Initialize ማድረጉ ሲረጋገጥ ብቻ ነው ሎግ የምናደርገው
+                from audit.services import AuditService
+                
+                transaction.on_commit(lambda: AuditService.log_action(
+                    actor=user if (user and user.is_authenticated) else None,
+                    action_type="PAYMENT_INITIATED",
+                    table_name="DONATION",
+                    target_id=donation.donation_id,
+                    new_val={
+                        "amount": str(amount), 
+                        "campaign": campaign.title, 
+                        "tx_ref": tx_ref
+                    }
+                ))
+                # ----------------------------------------
+                
                 return chapa_res['data']['checkout_url']
             else:
-                # Chapa ስህተት ቢመልስ የተፈጠረውን donation record እናጠፋዋለን (ወይም ሎግ እናደርጋለን)
+                # Chapa ካልተሳካ በከፊል የተፈጠረው ዳታቤዝ በ transaction.atomic ምክንያት Rollback ይደረጋል
                 raise Exception(f"Chapa initialization failed: {chapa_res.get('message')}")
-
     @staticmethod
     def process_successful_donation(tx_ref, raw_data):
-        """
-        ክፍያው መሳካቱን Chapa ሲነግረን በሲስተማችን የሂሳብ መዝገብ የምናስተካክልበት።
-        Chapa ቀጥታ ስለከፈለው እዚህ ጋር 'SETTLED' ብለን እንመዘግባለን።
-        """
         with transaction.atomic():
-            # 1. ለደህንነት እና ለኦዲት ሎግ መመዝገብ
+            # 1. Webhook Payload Log (Raw Data)
             PaymentLog.objects.create(
                 chapa_reference=tx_ref,
                 raw_payload=raw_data
             )
 
-            # 2. የልገሳ መረጃውን ከዳታቤዝ ማግኘት
-            donation = Donation.objects.select_for_update().get(chapa_reference=tx_ref)
+            # 2. Get Donation record
+            try:
+                donation = Donation.objects.select_for_update().select_related('campaign', 'user', 'campaign__ngo').get(chapa_reference=tx_ref)
+            except Donation.DoesNotExist:
+                return None
             
-            # ክፍያው ቀደም ብሎ ከተመዘገበ በድጋሚ እንዳይሰራ መከላከል
             if donation.payment_status == Donation.PaymentStatus.SUCCESS:
                 return donation 
 
-            # 3. የ 95/5 ክፍፍልን ለሪፖርት ማስላት
+            # 3. Calculation
             total_amount = Decimal(str(donation.amount))
             platform_fee = total_amount * Decimal('0.05')
             ngo_share = total_amount - platform_fee
 
-            # 4. SplitTransaction መመዝገብ
-            # ማሳሰቢያ፡ Chapa በስተጀርባ ክፍፍሉን ስለፈጸመው ሁኔታውን 'SETTLED' እናደርጋለን
-            SplitTransaction.objects.create(
+            # 4. Save Split Transaction
+            split_record = SplitTransaction.objects.create(
                 donation=donation,
                 ngo_share_95=ngo_share,
                 platform_fee_5=platform_fee,
@@ -91,13 +101,56 @@ class PaymentService:
                 settlement_status=SplitTransaction.SettlementStatus.SETTLED 
             )
 
-            # 5. የልገሳውን ሁኔታ ወደ 'SUCCESS' መቀየር
+            # 5. Update Statuses
             donation.payment_status = Donation.PaymentStatus.SUCCESS
             donation.save()
 
-            # 6. በ Campaign ላይ 'current_balance' ማዘመን
             campaign = donation.campaign
             campaign.current_balance += total_amount
             campaign.save()
+
+            # --- AUDIT, RISK & TIMELINE INTEGRATION ---
+            from audit.services import AuditService
+            
+            donor_display = "Anonymous" if donation.is_anonymous else (donation.user.full_name if donation.user else "መልካም አድራጊ")
+
+            transaction.on_commit(lambda: (
+                # ሀ. የውስጥ ክፍያ ኦዲት
+                AuditService.log_action(
+                    actor=donation.user,
+                    action_type="PAYMENT_SUCCESS",
+                    table_name="DONATION",
+                    target_id=donation.donation_id,
+                    new_val={"amount": str(total_amount), "tx_ref": tx_ref}
+                ),
+                
+                # ለ. የክፍፍል (Split) ኦዲት - ፋይናንስ ምርመራ ከመጣ
+                AuditService.log_action(
+                    actor=None, # System Action
+                    action_type="SPLIT_RECORDED",
+                    table_name="SPLIT_TRANSACTION",
+                    target_id=split_record.split_id,
+                    new_val={
+                        "ngo_share": str(ngo_share),
+                        "fee": str(platform_fee),
+                        "status": "SETTLED"
+                    }
+                ),
+
+                # ሐ. ከፍተኛ ልገሳ ከሆነ Risk Alert መፍጠር
+                AuditService.create_risk_alert(
+                    campaign=campaign,
+                    alert_type="LARGE_DONATION",
+                    risk_level="LOW",
+                    description=f"ከፍተኛ ልገሳ ({total_amount} ETB) በ{donor_display} ተመዝግቧል።"
+                ) if total_amount > 50000 else None,
+
+                # መ. ለህዝብ ግልጽነት (Transparency Timeline)
+                AuditService.add_to_timeline(
+                    campaign=campaign,
+                    event_type="DONATION_RECEIVED",
+                    description=f"አዲስ ልገሳ {total_amount} ETB በ{donor_display} ተደረገ።"
+                )
+            ))
 
             return donation
