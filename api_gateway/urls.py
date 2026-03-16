@@ -13,9 +13,9 @@ urlpatterns = [
     # Modules
     path('api/v1/', include('identity.urls')),
     path('api/v1/', include('campaigns.urls')),
-    path('api/payments/', include('payments.urls')),
-    path('api/audit/', include('audit.urls')),
-    path('api/core/', include('core.urls')),
+    path('api/v1/', include('payments.urls')),
+    path('api/v1/', include('audit.urls')),
+    path('api/v1/', include('core.urls')),
 
     # Token management
     path('api/v1/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
