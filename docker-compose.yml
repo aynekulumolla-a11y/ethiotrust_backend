@@ -1,7 +1,7 @@
 version: '3.8'
 
 services:
-  # 1. Cache & Message Broker
+  # 1. Message Broker for Celery
   redis:
     image: redis:alpine
     container_name: ethiotrust_redis
@@ -9,18 +9,18 @@ services:
     ports:
       - "6380:6379"
 
-  # 2. Celery Worker (Asynchronous Tasks)
+  # 2. Asynchronous Task Processor
   celery:
     image: aynekulu/ethiotrust-backend:latest
     container_name: ethiotrust_celery
     command: python -m celery -A api_gateway worker --loglevel=info
-    env_file: .env  # ሰርቨሩ ላይ ያለውን .env ፋይል በሙሉ ያነባል
+    env_file: .env # Reads production environment variables from server
     volumes:
       - media_data:/app/media
     depends_on:
       - redis
 
-  # 3. Database Service
+  # 3. Relational Database
   db:
     image: postgres:15
     container_name: ethiotrust_db_container
@@ -31,12 +31,12 @@ services:
     ports:
       - "5433:5432"
 
-  # 4. Main Django Web Application
+  # 4. Main Django Application (Gunicorn)
   web:
     image: aynekulu/ethiotrust-backend:latest
     container_name: ethiotrust_web_container
     restart: always
-    env_file: .env  # <--- ዋናው ነጥብ እዚህ ጋር ነው
+    env_file: .env
     volumes:
       - media_data:/app/media
       - static_data:/app/staticfiles
