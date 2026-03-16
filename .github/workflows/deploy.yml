@@ -2,40 +2,39 @@ name: Deploy EthioTrust Backend
 
 on:
   push:
-    branches: [ main ] # Trigger deployment only on pushes to the main branch
+    branches: [ main ] # Execution triggered on pushes to the production branch
 
 jobs:
   build-and-push:
-    name: Build and Push Docker Image
+    name: Build Docker Image and Push to Hub
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
+      - name: Checkout Source Code
         uses: actions/checkout@v3
 
-      - name: Authenticate with Docker Hub
+      - name: Login to Docker Registry
         uses: docker/login-action@v2
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and Push Backend Image
+      - name: Build and Push Production Artifact
         run: |
-          # Build image from Dockerfile and tag as latest
+          # Package the application into a Docker image and tag it as latest
           docker build -t aynekulu/ethiotrust-backend:latest .
-          # Push the image to the remote registry
+          # Deliver the image to the registry for deployment accessibility
           docker push aynekulu/ethiotrust-backend:latest
 
   deploy:
-    name: Continuous Deployment to AWS EC2
+    name: Remote Deployment to AWS EC2
     needs: build-and-push
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
+      - name: Fetch Latest Workflow Files
         uses: actions/checkout@v3
 
-      # Copy only the orchestration file (docker-compose.yml) to the server.
-      # This ensures the server remains stateless and doesn't host the source code.
-      - name: Copy docker-compose.yml to Server
+      # Transfer the updated docker-compose file to the server environment
+      - name: Sync Orchestration File via SCP
         uses: appleboy/scp-action@master
         with:
           host: ${{ secrets.EC2_HOST }}
@@ -44,28 +43,28 @@ jobs:
           source: "docker-compose.yml"
           target: "~/ethiotrust_backend/"
 
-      - name: Execute Remote Deployment via SSH
+      - name: Provision Containers via SSH
         uses: appleboy/ssh-action@master
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            # Ensure the deployment directory exists
+            # Initialize or navigate to the deployment directory
             mkdir -p ~/ethiotrust_backend
             cd ~/ethiotrust_backend
             
-            # Pull the pre-built image from Docker Hub
+            # Pull the newly pushed image from the registry
             docker compose pull
             
-            # Recreate containers to apply updates (Zero-downtime strategy)
+            # Restart services with zero-downtime intent using the updated image
             docker compose up -d --force-recreate
             
-            # Execute database schema migrations
+            # Synchronize database schema state
             docker compose exec -T web python manage.py migrate --noinput
             
-            # Collect static assets for Swagger UI and Admin Dashboard
+            # Aggregate static assets for API documentation and Admin interface
             docker compose exec -T web python manage.py collectstatic --noinput
             
-            # Maintenance: Remove unused/dangling images to free up disk space
+            # Maintenance: Optimize server storage by removing dangling Docker artifacts
             docker image prune -f
