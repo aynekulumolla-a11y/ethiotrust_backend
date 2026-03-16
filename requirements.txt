@@ -2,6 +2,8 @@
 Django==5.1.15
 gunicorn==22.0.0
 django-environ
+whitenoise==6.6.0
+
 # Database Driver
 psycopg2-binary==2.9.9
 
@@ -45,4 +47,3 @@ pytest-django==4.8.0
 pytest-mock==3.12.0
 
 django-jazzmin==2.6.0
-whitenoise==6.6.0
