@@ -442,15 +442,16 @@ class NGOBlacklist(TimeStampedModel, UUIDModel):
         return f"Block: {self.user.full_name} by {self.ngo.ngo_name}"
 
 
-class GlobalFaydaBlacklist(TimeStampedModel, UUIDModel):
+# models.py
+# models.py ውስጥ
+class GlobalFaydaBlacklist(TimeStampedModel): # UUIDModel-ን እዚህ ጋር አጥፋው
     """
     GLOBAL_FAYDA_BLACKLIST - System-wide National ID restriction.
-    Prevents fraudulent identities from re-registering even if accounts are deleted.
     """
     fayda_id_hash = models.CharField(
         max_length=255, 
         unique=True, 
-        db_index=True, # Crucial for blocking lookups during registration
+        db_index=True, 
         help_text="Secure hash of the Fayda National ID."
     )
     reason = models.TextField(help_text="Reason for the system-wide ban.")
