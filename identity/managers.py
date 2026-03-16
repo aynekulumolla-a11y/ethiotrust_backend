@@ -1,23 +1,33 @@
-from django.contrib.auth.models import BaseUserManager
+"""
+Custom User Managers for EthioTrust Identity Module.
+Integrated with Core Exceptions for standardized API responses.
+"""
 
-class MyManager(BaseUserManager):
+from django.contrib.auth.models import BaseUserManager
+from core import constants as C
+from core.exceptions import ComplianceError, IdentityError
+
+class EthioTrustUserManager(BaseUserManager):
     """
     Custom manager for the EthioTrust Platform.
-    ኢሜልን እንደ ዋና መታወቂያ (Primary Identifier) ይጠቀማል።
+    Enforces compliance and standardized error handling during user creation.
     """
 
     def create_user(self, email, password=None, phone_number=None, **extra_fields):
         """
-        መደበኛ ተጠቃሚ ለመፍጠር።
+        Creates and saves a regular User.
+        Raises ComplianceError if mandatory fields are missing.
         """
         if not email:
-            raise ValueError('ተጠቃሚው የግዴታ ኢሜል ሊኖረው ይገባል።')
+            raise ComplianceError(
+                detail="ኢሜይል (Email) ለምዝገባ ግዴታ ነው።",
+                code="missing_email"
+            )
         
         email = self.normalize_email(email).lower()
         
-        # ነባሪ እሴቶች (Section 1.4)
-        extra_fields.setdefault('trust_level', 1)
-        extra_fields.setdefault('is_active', True) # በዴቨሎፕመንት ጊዜ እንዲቀልህ True አድርገው
+        extra_fields.setdefault('is_active', True)
+        extra_fields.setdefault('trust_level', C.TRUST_LEVELS['BASIC'])
 
         user = self.model(
             email=email,
@@ -35,29 +45,31 @@ class MyManager(BaseUserManager):
 
     def create_superuser(self, email, password=None, **extra_fields):
         """
-        Platform Super Admin ለመፍጠር (በኢሜል ይጠቀማል)።
+        Creates a System Admin with verified status.
         """
         extra_fields.setdefault('is_staff', True)
         extra_fields.setdefault('is_superuser', True)
-        extra_fields.setdefault('trust_level', 2) # Superuser Level 2 ነው
+        extra_fields.setdefault('trust_level', C.TRUST_LEVELS['VERIFIED'])
 
         if extra_fields.get('is_staff') is not True:
-            raise ValueError('Superuser must have is_staff=True.')
+            raise IdentityError(
+                detail="Superuser መሆን የሚችለው 'is_staff' True ሲሆን ብቻ ነው።",
+                code="invalid_superuser_staff_status"
+            )
+            
         if extra_fields.get('is_superuser') is not True:
-            raise ValueError('Superuser must have is_superuser=True.')
+            raise IdentityError(
+                detail="Superuser መሆን የሚችለው 'is_superuser' True ሲሆን ብቻ ነው።",
+                code="invalid_superuser_status"
+            )
 
-        # እዚህ ጋር phone_number ሳይሆን email መጀመሪያ መግባት አለበት
-        return self.create_user(email=email, password=password, **extra_fields)
+        return self.create_user(email, password, **extra_fields)
 
     def create_ngo_user(self, email, password, **extra_fields):
         """
-        NGO Staff/Admins ለመፍጠር።
+        Helper to create NGO members with Staff privileges.
         """
-        extra_fields.setdefault('trust_level', 2)
         extra_fields.setdefault('is_staff', True)
+        extra_fields.setdefault('trust_level', C.TRUST_LEVELS['VERIFIED'])
         
-        return self.create_user(
-            email=email, 
-            password=password, 
-            **extra_fields
-        )
+        return self.create_user(email, password, **extra_fields)

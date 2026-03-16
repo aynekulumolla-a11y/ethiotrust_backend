@@ -8,23 +8,30 @@ logger = logging.getLogger('identity_integration')
 class FaydaAPI(BaseIntegration):
     """
     SRS Section 3.4.2.1: Fayda Identity Linkage.
+    Handles secure communication with the National ID (Fayda) platform 
+    to verify user identities using their Foundation ID Number (FIN).
     """
     
     def __init__(self):
         super().__init__(base_url=settings.FAYDA_BASE_URL)
 
     def _get_headers(self):
+        """
+        Extends base headers with secure Bearer Token authentication 
+        as required by the Fayda API gateway.
+        """
         headers = super()._get_headers()
         headers["Authorization"] = f"Bearer {settings.FAYDA_API_KEY}"
         return headers
 
     def verify_identity(self, fayda_id):
         """
-        መታወቂያውን ያረጋግጣል። አሁን 12 አሃዝ ቁጥሮችን ብቻ ነው የሚቀበለው።
+        Validates the 12-digit Foundation ID (FIN).
+        Includes a mock layer for local development and a production-ready API handler.
         """
         
-        # --- MOCK LOGIC FOR DEVELOPMENT (10 Test Cases) ---
-        # ቁጥሮቹ ልክ እንደ እውነተኛው 12 አሃዝ (FIN) ናቸው
+        # --- MOCK LOGIC FOR DEVELOPMENT (10 Standard FIN Test Cases) ---
+        # Used for testing identity verification without hitting the live API.
         mock_data = {
             "100020003000": {"full_name": "Abebe Kebede Balcha", "status": "ACTIVE"},
             "111122223333": {"full_name": "Chala Shiferaw Tolosa", "status": "ACTIVE"},
@@ -38,22 +45,29 @@ class FaydaAPI(BaseIntegration):
             "990011223344": {"full_name": "Zelalem Negash Belay", "status": "ACTIVE"},
         }
 
-        # ሎጂኩ 'ET-' ሳይሆን በ 12 ዲጂት መሆኑን ቼክ ያደርጋል
+        # Validate FIN format (12-digit verification)
         if fayda_id in mock_data:
             logger.info(f"Mocking Fayda Verification for ID: {fayda_id}")
-            # id_hash በየመታወቂያው እንዲለያይ በኮድ እንጨምርለት
             response = mock_data[fayda_id]
+            # Simulate a secure hash return for Global Blacklisting logic
             response["id_hash"] = f"hash_{fayda_id[:4]}_secure"
             return response
 
-        # --- REAL API CALL ---
+        # --- PRODUCTION API EXECUTION ---
         endpoint = f"/verify/{fayda_id}/"
         try:
             result = self._handle_request(method="GET", endpoint=endpoint)
+            if not result:
+                raise ServiceUnavailableError(
+                    detail="Fayda verification service returned an empty response.",
+                    code="fayda_empty_response"
+                )
             return result
+            
         except Exception as e:
+            # SRS 5.2.1: Critical error logging for external dependency failure
             logger.error(f"Fayda API Critical Failure: {str(e)}")
             raise ServiceUnavailableError(
-                detail="የፋይዳ ሲስተም ለጊዜው ጥሪዎችን መቀበል አይችልም።",
+                detail="The Fayda Identity System is currently unreachable. Please try again later.",
                 code="fayda_api_down"
             )

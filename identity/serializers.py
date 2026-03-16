@@ -1,13 +1,36 @@
-from rest_framework import serializers
-from django.utils import timezone
-from .models import NGO, NGOStaff, Permission, UserPermission
-from .services import IdentityVerificationService,NGOService
+"""
+Identity Serializers for the EthioTrust Platform.
 
+Handles data validation and transformation for Users, NGOs, and Permissions.
+Integrates with IdentityVerificationService for Fayda ID validation and 
+custom validators for business logic compliance.
+"""
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from campaigns.models import CampaignCategory
+from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
+from rest_framework import serializers
+
+# Core and Constants
 from core import constants as C
+
+# Related Module Models
+from campaigns.models import CampaignCategory
+
+# Local Module Models
+from .models import (
+    NGO, 
+    NGOStaff, 
+    Permission, 
+    UserPermission,
+    NGOBlacklist,
+    GlobalFaydaBlacklist
+)
+
+# Services & Logic
+from .services import IdentityVerificationService, NGOService, PermissionService,  StaffService
+# Custom Business Logic Validators
 from .validators import (
     validate_international_phone,
     validate_chapa_bank_account, 
@@ -16,7 +39,6 @@ from .validators import (
     validate_fayda_id_format
 )
 
-
 User = get_user_model()
 
 
@@ -24,7 +46,7 @@ class NGOSerializer(serializers.ModelSerializer):
     """
     Serializer for NGO Institutional Onboarding.
     Handles the registration of legal entities and links them to a Head Admin
-    via phone number lookup, ensuring multi-tenant data isolation.
+    via email lookup, ensuring multi-tenant data isolation.
     """
 
     # --- Read-Only System Fields ---
@@ -33,16 +55,19 @@ class NGOSerializer(serializers.ModelSerializer):
     is_locked = serializers.ReadOnlyField()
     activated_at = serializers.ReadOnlyField()
     onboarded_by = serializers.StringRelatedField(read_only=True)
+    
+    # Validation linked to custom rules in validators.py
     ngo_name = serializers.CharField(validators=[validate_ngo_name_rules])
     bank_account_chapa = serializers.CharField(validators=[validate_chapa_bank_account])
 
     # --- Identity Lookup & Validation ---
-    # Look up the Head Admin by phone number instead of internal database ID
+    # Identifies the NGO Head Admin using their registered email address
     admin_user = serializers.SlugRelatedField(
-        slug_field='email',  # <--- እዚህ ጋር ነው ለውጡ
+        slug_field='email',
         queryset=User.objects.all(),
-        help_text="የ NGOውን ዋና አስተዳዳሪ በተመዘገበበት ኢሜል ይለዩት።"
+        help_text="Identify the NGO Head Admin by their registered email address."
     )
+    
     # Slug reference for sector categories (e.g., 'Medical', 'Education')
     supported_sectors = serializers.SlugRelatedField(
         many=True,
@@ -59,42 +84,48 @@ class NGOSerializer(serializers.ModelSerializer):
         ]
 
     def validate_supported_sectors(self, values):
-        """Ensure at least one sector is assigned to the NGO for compliance."""
+        """
+        Compliance check: Ensure at least one sector is assigned to the NGO.
+        """
         if not values:
-            raise serializers.ValidationError("An NGO must be linked to at least one supported sector.")
+            raise serializers.ValidationError(
+                "An NGO must be linked to at least one supported sector."
+            )
         return values
 
     def validate(self, data):
         """
         Business Logic Validation for NGO Onboarding.
-        Ensures audit transparency and prevents multi-tenant conflicts.
+        Enforces separation of duties and administrative transparency.
         """
         admin_user = data.get('admin_user')
-        # Retrieve the Super-Admin performing the onboarding from the request context
+        # Identify the Super-Admin executing the request
         onboarded_by = self.context['request'].user
 
-        # Rule 1: Separation of Duties - Super-Admin cannot be the Head Admin of the NGO
+        # Rule 1: Separation of Duties 
+        # Prevents a Super-Admin from assigning themselves as an NGO Head Admin
         if admin_user == onboarded_by:
             raise serializers.ValidationError({
                 "admin_user": "For audit transparency, the Super-Admin cannot be assigned as the NGO Head Admin."
             })
 
-        # Rule 2: Single Affiliation - A User can only be linked to one NGO
-       
+        # Rule 2: Single Affiliation 
+        # (Placeholder for existing service-level logic)
 
         return data
 
     @transaction.atomic
     def create(self, validated_data):
         """
-        Triggers the NGOService to handle complex multi-table creation 
-        and staff role elevation in a single transaction.
+        Executes the NGO onboarding process via NGOService.
+        Handles multi-table synchronization within a single transaction.
         """
         onboarded_by = self.context['request'].user
         return NGOService.onboard_ngo(onboarded_by, validated_data)
 class UserSerializer(serializers.ModelSerializer):
     """
-    Unified User Serializer - Updated for IdentityVerificationService integration.
+    Unified User Serializer - Integrated with IdentityVerificationService.
+    Handles standard registration, social authentication, and profile updates.
     """
     password = serializers.CharField(
         write_only=True, 
@@ -112,9 +143,9 @@ class UserSerializer(serializers.ModelSerializer):
     phone_number = serializers.CharField(
         validators=[validate_international_phone],
         required=False,
-        
     )
 
+    # Read-only fields managed by the system
     user_id = serializers.ReadOnlyField()
     trust_level = serializers.ReadOnlyField()
     fayda_status = serializers.ReadOnlyField()
@@ -124,85 +155,87 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'user_id', 'uuid', 'full_name', 'phone_number', 'email',
-            'auth_provider', 'social_id', 'trust_level', 'fayda_status','fayda_id',
+            'auth_provider', 'social_id', 'trust_level', 'fayda_status', 'fayda_id',
             'is_staff', 'ngo', 'password', 'password_confirm', 'mfa_enabled'
         ]
         
-        # --- ይህች ናት የተጨመረችው ክፍል ---
+        # Override default model-level validators to allow custom cross-field logic
         extra_kwargs = {
             'email': {'validators': []}, 
             'phone_number': {'validators': []}
         }
 
     def validate(self, data):
-        """Cross-Field Validation: ለአዲስ ምዝገባ እና ለ Update የተለየ ቼክ ያደርጋል።"""
+        """
+        Cross-Field Validation: Distinguishes between new registrations and profile updates.
+        """
         auth_provider = data.get('auth_provider', C.AUTH_PROVIDERS.get('LOCAL', 'local'))
         
-        # 'self.instance' ካለ ተጠቃሚው ቀድሞ አለ ማለት ነው (PATCH/Update)
+        # Check if this is an update (PATCH/PUT) or a new registration
         is_update = self.instance is not None
 
-        # 1. ለ LOCAL Auth የሚደረግ ቼክ
+        # 1. LOCAL Authentication Logic
         if auth_provider == C.AUTH_PROVIDERS.get('LOCAL', 'local'):
-            # አዲስ ምዝገባ (Create) ከሆነ ብቻ እነዚህን ግዴታ እናደርጋለን
+            # Mandatory checks for new registration (Create)
             if not is_update:
                 password = data.get('password')
                 password_confirm = data.get('password_confirm')
                 
                 if not data.get('email'):
-                    raise serializers.ValidationError({"email": "ኢሜል ለምዝገባ ግዴታ ነው።"})
+                    raise serializers.ValidationError({"email": "Email is required for registration."})
                 if not password:
-                    raise serializers.ValidationError({"password": "የይለፍ ቃል ግዴታ ነው።"})
+                    raise serializers.ValidationError({"password": "Password is required for registration."})
                 
-                # የይለፍ ቃል ማረጋገጫ
+                # Password confirmation check
                 if password != password_confirm:
                     raise serializers.ValidationError({
-                        "password_confirm": "የሰጡት ሁለቱ የይለፍ ቃላት አይመሳሰሉም።"
+                        "password_confirm": "The two password fields do not match."
                     })
             
-            # ለ Update (PATCH) ከሆነ ግን ስልክ ቁጥር ወይም ፓስወርድ ባይላክም ዝም ይላል
+            # During an Update (PATCH), password/phone presence is optional
 
-        # 2. ለ Social Auth የሚደረግ ቼክ
+        # 2. Social Authentication Logic (Google/Facebook)
         elif auth_provider in [C.AUTH_PROVIDERS.get('GOOGLE'), C.AUTH_PROVIDERS.get('FACEBOOK')]:
-            # ለሶሻል አካውንት social_id ሁልጊዜ (ምዝገባም ቢሆን) ያስፈልጋል
+            # Social ID is mandatory for new third-party accounts
             if not is_update and not data.get('social_id'):
-                raise serializers.ValidationError({"social_id": "Social ID is required for third-party auth."})
+                raise serializers.ValidationError({
+                    "social_id": "Social ID is required for third-party authentication."
+                })
         
         return data
+
     @transaction.atomic
     def create(self, validated_data):
         """
-        Refactored: Uses IdentityVerificationService for registration.
-        This triggers automated Email OTP and Trust Level setup.
+        Delegates user registration to IdentityVerificationService.
+        Triggers automated Trust Level initialization and security flows.
         """
-        
-        # password_confirm ለ User model ስለማያስፈልግ እናስወግዳለን
+        # Remove confirmation field before passing to the service
         validated_data.pop('password_confirm', None)
         
-        # ምዝገባውን ለሰርቪሱ እንሰጣለን
         return IdentityVerificationService.register_local_user(validated_data)
 class FaydaVerificationSerializer(serializers.Serializer):
     """
     Serializer for UC-01: Fayda Identity Linkage.
-    ተጠቃሚው FIN ቁጥሩን ብቻ ነው የሚሰጠው።
     """
     fayda_id = serializers.CharField(
         required=True, 
         validators=[validate_fayda_id_format],
         help_text="የፋይዳ መታወቂያ ቁጥርዎን (FIN) ያስገቡ።"
     )
-
-    # ማሳሰቢያ፡ full_name እዚህ አያስፈልግም፣ ከ User Instance ራሳችን እንወስደዋለን።
     
 class NGOStaffSerializer(serializers.ModelSerializer):
     """
     Serializer for NGO_STAFF - Section 3.4.2.3 & UC-02.
+    Links a User identity to an NGO with specific institutional roles.
     """
     user = serializers.SlugRelatedField(
         queryset=User.objects.all(),
         slug_field='email',
-        help_text="ሰራተኛ ሆኖ የሚመደበው ሰው በሲስተሙ ላይ የተመዘገበበት ኢሜል አድራሻ።"
+        help_text="The email address of the person to be assigned as staff."
     )
     
+    # Read-only metadata
     staff_id = serializers.ReadOnlyField()
     uuid = serializers.ReadOnlyField()
     ngo = serializers.PrimaryKeyRelatedField(read_only=True)
@@ -219,57 +252,66 @@ class NGOStaffSerializer(serializers.ModelSerializer):
 
     def validate(self, data):
         """
-        መሰረታዊ የዳታ ትክክለኛነት ፍተሻ።
-        ጥልቅ የቢዝነስ ህጎች (Tenant Isolation) በሰርቪሱ ይያዛሉ።
+        Basic data integrity checks. 
+        Deep business rules (e.g., Tenant Isolation) are delegated to StaffService.
         """
         request = self.context.get('request')
         admin_user = request.user
         target_user = data.get('user')
         
-        # 1. Authorization: ሪኩዌስት ያደረገው ሰው የ NGO አድሚን መሆኑን ማረጋገጥ
+        # 1. Authorization: Ensure the requester is an NGO Admin
         if not admin_user.ngo:
-            raise serializers.ValidationError("ይህንን እርምጃ ለመፈጸም የ NGO አስተዳዳሪ መሆን አለብዎት።")
+            raise serializers.ValidationError(
+                "You must be an NGO Administrator to perform this action."
+            )
 
-        # 2. Conflict of Interest: አድሚኑ ራሱን መቅጠር አይችልም
+        # 2. Conflict of Interest: An admin cannot hire themselves as staff
         if target_user == admin_user:
-            raise serializers.ValidationError({"user": "አስተዳዳሪው ራሱን እንደ ሰራተኛ መመዝገብ አይችልም።"})
+            raise serializers.ValidationError(
+                {"user": "The administrator cannot register themselves as a staff member."}
+            )
 
         return data
 
     @transaction.atomic
     def create(self, validated_data):
+        """
+        Prepares data for the StaffService to handle multi-table linkage.
+        """
         from .services import StaffService
         
-        # ሎጂኩን እዚህ ጋር አንጻፈውም፣ ዳታውን ብቻ እናዘጋጃለን
         admin_user = self.context['request'].user
         target_user = validated_data.pop('user')
         
-        # ሁሉንም ዳታ (role እና can_approve ጨምሮ) ለሰርቪሱ እንሰጣለን
+        # Passes role and permission data to the service for final processing
         return StaffService.add_staff(
             admin_user=admin_user, 
             target_user=target_user, 
-            staff_data=validated_data # የ can_approve እና role እዚህ ውስጥ አሉ
+            staff_data=validated_data 
         )
 
     @transaction.atomic
     def update(self, instance, validated_data):
         """
-        Handles status updates (Active/Deactive) via StaffService.
+        Handles staff status updates (Active/Deactive) via StaffService.
+        Ensures tenant boundaries are respected during updates.
         """
-        from .services import StaffService
         admin_user = self.context['request'].user
         is_active = validated_data.get('is_active', instance.is_active)
         
-        # ሰርቪሱ Tenant mismatch ካለ PermissionDeniedError ይወረውራል
+        # StaffService raises PermissionDeniedError if tenant mismatch occurs
         StaffService.update_staff_status(
             admin_user=admin_user, 
             staff_instance=instance, 
             is_active=is_active
         )
             
-        # ዳታውን በኖርማል መንገድ ሴቭ ያደርገዋል
         return super().update(instance, validated_data)
 class PermissionSerializer(serializers.ModelSerializer):
+    """
+    Serializer for granular system permissions.
+    Standardizes permission naming and module tagging.
+    """
     permission_id = serializers.ReadOnlyField()
     uuid = serializers.ReadOnlyField()
 
@@ -278,15 +320,28 @@ class PermissionSerializer(serializers.ModelSerializer):
         fields = ['permission_id', 'uuid', 'permission_name', 'description', 'module_tag']
 
     def validate_permission_name(self, value):
+        """Ensure permission names are stored in uppercase for consistency."""
         return value.upper()
 
     def validate_module_tag(self, value):
-        # SRS-based modules: CMM (Campaign), PFM (Payment), IAM (Identity), ADM (Admin)
+        """
+        Validates the module categorization based on SRS documentation.
+        Supported Tags: CMM (Campaign), PFM (Payment), IAM (Identity), ADM (Admin).
+        """
         tag = value.upper()
-        if tag not in ['CMM', 'PFM', 'IAM', 'ADM']:
-            raise serializers.ValidationError("ትክክለኛ ያልሆነ የሞጁል መለያ (Module Tag)።")
+        valid_tags = ['CMM', 'PFM', 'IAM', 'ADM']
+        if tag not in valid_tags:
+            raise serializers.ValidationError(
+                f"Invalid Module Tag. Supported tags are: {', '.join(valid_tags)}"
+            )
         return tag
+
+
 class UserPermissionSerializer(serializers.ModelSerializer):
+    """
+    Serializer for assigning specific permissions to users.
+    Delegates security and tenant-isolation checks to PermissionService.
+    """
     uuid = serializers.ReadOnlyField()
     permission_name = serializers.ReadOnlyField(source='permission.permission_name')
     module_tag = serializers.ReadOnlyField(source='permission.module_tag')
@@ -304,30 +359,38 @@ class UserPermissionSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
-        from .services import PermissionService
+        """
+        Facilitates permission granting via PermissionService.
+        Handles automated auditing and cross-table synchronization.
+        """
+        
         
         granted_by = self.context['request'].user
         target_user = validated_data.get('user')
         permission_obj = validated_data.get('permission')
 
-        # ሰርቪሱ ራሱ PermissionDeniedError (Tenant mismatch ካለ) 
-        # ወይም ComplianceError (Duplicate ከሆነ) ይወረውራል።
+        # PermissionService handles Tenant Isolation and Duplicate checks
         PermissionService.grant_permission(
             granted_by=granted_by,
             target_user=target_user,
             permission_name=permission_obj.permission_name
         )
         
-        # ስኬታማ ከሆነ የተፈጠረውን ሪከርድ እንመልሳለን
         return UserPermission.objects.get(user=target_user, permission=permission_obj)
+
+
 class UserBlacklistSerializer(serializers.Serializer):
-    phone_number = serializers.CharField() # በ ID ፋንታ በስልክ ቁጥር ቢሆን ይሻላል
+    """
+    Non-Model Serializer for the Blacklist process.
+    Identifies targets via phone number for administrative convenience.
+    """
+    phone_number = serializers.CharField()
     reason = serializers.CharField(min_length=10)
 
     def validate_phone_number(self, value):
+        """Check if the user exists in the system before attempting to blacklist."""
         if not User.objects.filter(phone_number=value).exists():
-            raise serializers.ValidationError("ተጠቃሚው በሲስተሙ ውስጥ የለም።")
+            raise serializers.ValidationError("User not found in the system.")
         return value
 
-    # ማሳሰቢያ፡ ይህ Serializer ቪው (View) ላይ ReputationService.blacklist_user_locally 
-    # የሚለውን ሰርቪስ ለመጥራት ያገለግላል።
+    

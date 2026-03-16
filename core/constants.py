@@ -14,7 +14,6 @@ FEES = {
 
 LIMITS = {
     'MIN_DONATION_ETB': 5.0,
-    'L1_MAX_DONATION_ETB': 5000.0,  # Max donation without Fayda ID verification
 }
 
 

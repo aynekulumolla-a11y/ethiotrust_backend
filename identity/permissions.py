@@ -1,17 +1,35 @@
+"""
+Identity and Access Control Permissions for EthioTrust.
+
+This module defines custom DRF permission classes to enforce multi-tenant isolation, 
+Trust Level requirements (KYC), and institutional staff policies.
+Reference: SRS Chapter 5 (Security Requirements).
+"""
+
 from rest_framework import permissions
 from core import constants as C
+from core.exceptions import (
+    IdentityError, 
+    PermissionDeniedError, 
+    ComplianceError, 
+    ServiceUnavailableError
+)
+
+# Internal Module Imports
 from .services import IdentityVerificationService
-from .models import NGOStaff,NGOBlacklist, GlobalFaydaBlacklist
-from core.exceptions import IdentityError,PermissionDeniedError,ComplianceError,ServiceUnavailableError
-from .utils import get_cached_verification_status,check_fayda_circuit_breaker
+from .models import NGOStaff, NGOBlacklist, GlobalFaydaBlacklist
+from .utils import get_cached_verification_status, check_fayda_circuit_breaker
+
+# Professional categorization of permissions starts here...
 
 # ==========================================
 # 1. KYC & IDENTITY GUARDS
 # ==========================================
 class IsLevel2Verified(permissions.BasePermission):
     """
-    ካምፔይን ለመፍጠር Level 2 (Fayda) ግዴታ መሆኑን ያረጋግጣል።
-    ልገሳን (Donation) አይነካም።
+    SRS Section 3.4.2: Enforces Trust Level 2 (Fayda) requirements.
+    Mandatory for high-risk actions like campaign creation, while 
+    allowing lower-tier users to perform basic actions like donations.
     """
     
     def has_permission(self, request, view):
@@ -19,88 +37,88 @@ class IsLevel2Verified(permissions.BasePermission):
         if not user or not user.is_authenticated:
             return False
 
-        # 1. ለካምፔይን መፍጠር (Campaign Creation) ብቻ ቼክ ይደረጋል
+        # 1. Restrict sensitive actions (e.g., Campaign Creation)
         if getattr(view, 'action', None) == 'create':
             if user.trust_level < C.TRUST_LEVELS['VERIFIED']:
                 raise IdentityError(
-                    detail="ካምፔይን ለመክፈት የደረጃ 2 (Fayda) ማረጋገጫ ያስፈልጋል።",
+                    detail="Level 2 (Fayda) verification is required to create a campaign.",
                     code="campaign_creation_restricted"
                 )
             return True
 
-        # 2. ልገሳ (Donate) እና ሌሎች ስራዎች ላይ Level 2 ባይሆኑም እናሳልፋለን
-        # ልገሳ ላይ ያለው የገንዘብ መጠን ገደብ በሰርቪሱ ሎጂክ (Donation Service) ይያዛል
+        # 2. Allow general actions (Donations, Viewing)
+        # Note: Financial limits for Level 1 donors are handled in DonationService.
         return True
+
+
 class IsIdentityClean(permissions.BasePermission):
     """
     SRS 3.4.1 & ReputationService Integration:
-    በ ReputationService የተመዘገቡትን ብላክሊስቶች (Global/Local) በር ላይ ሆኖ ይፈትሻል።
+    Acts as the 'Gatekeeper' to block users based on Global or Local blacklist status.
     """
 
     def has_permission(self, request, view):
         user = request.user
         
-        # 1. ተጠቃሚው ካልገባ ቼክ አያስፈልገውም
-        if not user.is_authenticated:
+        # 1. Skip check for unauthenticated users
+        if not user or not user.is_authenticated:
             return True
 
-        # 2. Global Ban Check (በ ReputationService የመጣ እገዳ)
+        # 2. Global Ban Check (Cross-entity protection)
+        # Uses Fayda hashing to identify globally banned entities even if they rotate accounts.
         fayda_val = getattr(user, 'fayda_id_hash', None)
         if user.fayda_status and fayda_val:
             if GlobalFaydaBlacklist.objects.filter(fayda_id_hash=fayda_val).exists():
                 raise IdentityError(
-                    detail="ይህ የፋይዳ መታወቂያ በሲስተሙ ውስጥ በቋሚነት ታግዷል።",
+                    detail="This National ID (Fayda) has been permanently banned from the system.",
                     code="global_fayda_ban"
                 )
 
         # 3. Local NGO Blacklist Check 
-        # (ተጠቃሚው ለተወሰነ NGO ጥያቄ ሲያቀርብ ያ NGO አግዶት እንደሆነ ያያል)
+        # Prevents a user from interacting with a specific NGO that has previously blocked them.
         if hasattr(view, 'get_ngo'):
             target_ngo = view.get_ngo()
             if NGOBlacklist.objects.filter(ngo=target_ngo, user=user).exists():
                 raise IdentityError(
-                    detail="ይህ ድርጅት (NGO) ወደ ግቢው እንዳይገቡ አግዶዎታል።",
+                    detail="Access Denied: You have been restricted by this specific organization.",
                     code="local_ngo_ban"
                 )
 
-        # 4. Active Status Check 
-        # (ReputationService ላይ blacklist_count >= 3 ሲሆን is_active False ስለሚሆን እዚህ ይያዛል)
+        # 4. Account Integrity Check
+        # Blocks accounts deactivated by ReputationService (e.g., threshold >= 3 reports).
         if not user.is_active:
              raise IdentityError(
-                 detail="አካውንትዎ በደህንነት ምክንያት የታገደ በመሆኑ ይህንን ተግባር ማከናወን አይችሉም።", 
+                 detail="Your account has been deactivated for security or compliance reasons.", 
                  code="account_deactivated"
              )
 
         return True
     
-# ==========================================
-# 2. INSTITUTIONAL & TENANT GUARDS
-# ==========================================
 class IsNGOAdminOnly(permissions.BasePermission):
     """
     SRS Section 3.4.2.2 & 5.1.2-B: Institutional Authority Guard.
-    ጥያቄ አቅራቢው በ NGOService/GovernanceService መሠረት የድርጅቱ (NGO) 
-    ህጋዊ የበላይ አስተዳዳሪ መሆኑን ያረጋግጣል።
+    Ensures the requester is the officially designated Head Admin of the NGO, 
+    as defined via NGOService and GovernanceService.
     """
 
-    message = "ይህንን ተግባር ለማከናወን የድርጅቱ (NGO) ዋና አስተዳዳሪ መሆን አለብዎት።"
+    message = "Administrative privileges for this specific organization are required."
 
     def has_permission(self, request, view):
         user = request.user
 
-        # 1. Authentication & NGO Affiliation Check
-        # ተጠቃሚው መግባቱን እና ከአንድ NGO ጋር መያያዙን እናረጋግጣለን
-        if not user.is_authenticated or not user.ngo:
+        # 1. Identity & Affiliation Check
+        # Verify the user is authenticated and linked to an existing NGO entity.
+        if not user or not user.is_authenticated or not user.ngo:
             return False
 
-        # 2. Superuser Bypass
-        # በ GovernanceService ላይ እንደታየው Superuser ሁሉንም ማስተዳደር ይችላል
+        # 2. Infrastructure Bypass
+        # Superusers retain global management rights across all entities.
         if user.is_superuser:
             return True
 
-        # 3. Admin User Verification
-        # በ NGO ሞዴል ላይ የተቀመጠው 'admin_user' እና ጥያቄ አቅራቢው አንድ መሆናቸውን ማረጋገጥ
-        # ይህ ሎጂክ በ GovernanceService.update_ngo_admin ላይ ከሚደረገው ርክክብ ጋር የተጣጣመ ነው
+        # 3. Head Admin Verification
+        # Validates that the requester matches the 'admin_user' field on the NGO model.
+        # This aligns with the ownership transfer logic in GovernanceService.update_ngo_admin.
         is_admin = user.ngo.admin_user == user
 
         if not is_admin:
@@ -110,86 +128,88 @@ class IsNGOAdminOnly(permissions.BasePermission):
             )
 
         return True
+
+
 class IsTenantMember(permissions.BasePermission):
     """
     SRS Section 3.4.1 & StaffService Integration:
-    አንድ የ NGO ሰራተኛ የራሱን NGO መረጃዎች ብቻ ማየት/መቀየር እንዲችል ያደርጋል።
-    ይህ ፐርሚሽን በ StaffService ላይ ያለውን 'Tenant Isolation' በ API ደረጃ ያስከብራል።
+    Enforces strict 'Tenant Isolation' at the API level.
+    Ensures staff members can only access or modify data belonging to their own NGO.
     """
 
-    message = "የሌላ ድርጅት (NGO) መረጃ የማግኘት ስልጣን የለዎትም።"
+    message = "Unauthorized: You do not have access to data from other organizations."
 
     def has_permission(self, request, view):
+        """
+        Broad access check: Verifies if the user is authenticated and belongs to any NGO.
+        """
         user = request.user
         
-        # 1. Superuser ሁሉንም ማየት ይችላል (ከ NGOService/PermissionService ጋር የተጣጣመ)
         if user.is_superuser:
             return True
             
-        # 2. ተጠቃሚው መግባቱን እና ከአንድ NGO ጋር መያያዙን ማረጋገጥ
         return bool(user.is_authenticated and user.ngo)
 
     def has_object_permission(self, request, view, obj):
         """
-        Object-level check: ዩዘሩ ሊነካው የፈለገው ዳታ (ካምፔይን፣ ሰራተኛ፣ ወዘተ) 
-        የራሱ NGO መሆኑን ያረጋግጣል።
+        Object-level validation: Ensures the specific target record (Campaign, Staff, etc.)
+        shares the same NGO affiliation as the requester.
         """
         user = request.user
 
         if user.is_superuser:
             return True
 
-        # 1. የነገሩ (Object) ባለቤት NGO መሆኑን መፈተሽ
-        # በ StaffService.update_staff_status ላይ እንዳየነው የ NGO ንፅፅር እዚህም ይተገበራል
+        # 1. Resolve Object NGO Affiliation
+        # Dynamically determine the NGO linked to the target object.
         target_ngo = None
         
         if hasattr(obj, 'ngo'):
             target_ngo = obj.ngo
         elif hasattr(obj, 'user') and hasattr(obj.user, 'ngo'): 
-            # ለምሳሌ NGOStaff ኦብጀክት ከሆነ በ user በኩል እናገኘዋለን
+            # Case for NGOStaff objects or similar profile-linked records.
             target_ngo = obj.user.ngo
 
+        # 2. Isolation Verification
         if target_ngo == user.ngo:
             return True
             
-        # 2. ካልሆነ 'tenant_isolation_breach' የሚል ስህተት መወርወር
-        # ይህም በ PermissionService ላይ ከተቀመጠው የስህተት ኮድ ጋር አንድ አይነት ነው
+        # 3. Compliance Enforcement
+        # Matches the error code used in PermissionService for cross-tenant breach attempts.
         raise PermissionDeniedError(
             detail=self.message,
             code="tenant_isolation_breach"
         )
         
-# ==========================================
-# 3. COMPLIANCE & ROLE-BASED GUARDS
-# ==========================================
 class IsComplianceActive(permissions.BasePermission):
     """
     SRS 3.6.3 & ComplianceService: 'Midnight Policeman' Guard.
-    NGOው 'is_locked' ከሆነ አዲስ ካምፔይን እንዳይጸድቅ (Approve) ይከለክላል።
-    ማሳሰቢያ፡ 'Create' በ Service Layer ደረጃ NGO IDን በመጠቀም ቼክ ይደረጋል።
+    Prevents NGOs from approving or activating new campaigns if they are 'is_locked' 
+    due to overdue PoD (Proof of Donation) reports.
     """
-    message = "ድርጅትዎ PoD ባለማቅረቡ ታግዷል። አዲስ ስራዎችን ማከናወን አይችሉም።"
+    message = "Institutional Lock Active: Your organization is restricted due to missing PoD reports."
 
     def has_permission(self, request, view):
         user = request.user
         
-        # 1. Superuser በሲስተሙ ህግ አይገደብም
+        # 1. Infrastructure Bypass
+        # Superusers are not restricted by automated institutional locks.
         if user.is_superuser:
             return True
 
         current_action = getattr(view, 'action', None)
 
-        # 2. ለ 'Create' (ካምፔይን መፍጠር)
-        # እዚህ ጋር ፐርሚሽኑን 'True' እንለዋለን ምክንያቱም ዩዘሩ ገና NGOውን አልመረጠም
-        # ትክክለኛው ቼክ 'CampaignLifecycleService.initiate_campaign' ውስጥ ይከናወናል
+        # 2. Handling 'Create' Action
+        # Permission is granted here because the specific NGO is selected during the 
+        # service layer execution (CampaignLifecycleService.initiate_campaign).
         if current_action == 'create':
             return True
 
-        # 3. ለ NGO ሰራተኞች (Approve/Activate)
-        # ሪቪውየሩ ካምፔይን ሲያጸድቅ የራሱ ድርጅት (NGO) የታገደ መሆኑን ቼክ ያደርጋል
+        # 3. Handling NGO Staff Actions (Approve/Activate/Claim)
+        # Ensures that reviewers cannot process new work if their NGO is non-compliant.
         if current_action in ['approve', 'activate', 'claim']:
             if not hasattr(user, 'ngo') or not user.ngo:
-                return False # የ NGO አባል ካልሆነ ሪቪው ማድረግ አይችልም
+                return False
                 
             if user.ngo.is_locked:
                 raise ComplianceError(
@@ -198,28 +218,30 @@ class IsComplianceActive(permissions.BasePermission):
                 )
 
         return True
+
+
 class CanReviewCampaign(permissions.BasePermission):
     """
     SRS Section 3.4.2.3 & StaffService Integration:
-    ተጠቃሚው በ StaffService በኩል የተሰጠው 'Reviewer' ሮል እና 
-    የማጽደቅ (can_approve) ስልጣን መኖሩን ያረጋግጣል።
+    Validates that the user holds the 'Reviewer' role and possesses 
+    explicit approval authority as assigned via StaffService.
     """
 
-    message = "ካምፔይን የመገምገም ወይም የማጽደቅ ስልጣን የለዎትም።"
+    message = "Unauthorized: You do not have the required reviewer privileges to approve campaigns."
 
     def has_permission(self, request, view):
         user = request.user
         
-        # 1. Base Security: ተጠቃሚው መግባቱን እና የ NGO ሰራተኛ መሆኑን ማረጋገጥ
+        # 1. Base Identity Validation
         if not user.is_authenticated or not user.is_staff or not user.ngo:
             return False
 
-        # 2. Superuser Bypass (በሁሉም ሰርቪሶችህ ላይ Superuser ልዩ ስልጣን አለው)
+        # 2. Administrative Override
         if user.is_superuser:
             return True
 
-        # 3. Role-Based Access (በ NGOStaff ሞዴል ላይ የተመሰረተ)
-        # በ StaffService.add_staff ላይ የተቀመጠውን 'final_approval_power' ሎጂክ እዚህ እናረጋግጣለን
+        # 3. Role-Based Access Validation (RBAC)
+        # Checks the 'can_approve' flag which is strictly enforced during StaffService.add_staff.
         try:
             staff_profile = NGOStaff.objects.get(
                 user=user, 
@@ -227,8 +249,6 @@ class CanReviewCampaign(permissions.BasePermission):
                 is_active=True
             )
             
-            # ሰርቪሱ ቀድሞውኑ can_approve=True ሊሆን የሚችለው ለReviewer ብቻ መሆኑን አረጋግጧል
-            # እኛ እዚህ ጋር ያንን ስልጣን መኖሩን ብቻ ነው የምናየው
             if staff_profile.can_approve:
                 return True
             
@@ -238,39 +258,39 @@ class CanReviewCampaign(permissions.BasePermission):
             )
 
         except NGOStaff.DoesNotExist:
-            # ሰራተኛው በ NGOStaff ታሪክ ውስጥ ከሌለ ወይም Active ካልሆነ (StaffService.update_staff_status)
+            # Handle cases where staff status was revoked via StaffService.update_staff_status.
             return False
+
+
 class IsAccountantOnly(permissions.BasePermission):
     """
-    SRS Section 2.2 & 5.1.2-B: Financial Segregation (SOD).
-    በ StaffService የተሰጠውን 'Accountant' ሮል በማረጋገጥ የገንዘብ ክፍያ 
-    እና ሪፖርት ስራዎችን ይቆጣጠራል።
+    SRS Section 2.2 & 5.1.2-B: Financial Segregation (SoD).
+    Restricts access to financial disbursements and reporting to users 
+    designated with the 'Accountant' role via StaffService.
     """
 
-    message = "ይህንን የፋይናንስ ተግባር ለማከናወን የሂሳብ ባለሙያ (Accountant) መሆን አለብዎት።"
+    message = "Financial Access Denied: This action requires a certified Accountant role."
 
     def has_permission(self, request, view):
         user = request.user
         
-        # 1. Base Security: ተጠቃሚው መግባቱን እና የ NGO ሰራተኛ መሆኑን ማረጋገጥ
-        # ይህ በ StaffService.add_staff ጊዜ የሚሰጥ 'is_staff' ፍቃድን መሰረት ያደርጋል
+        # 1. Base Identity Validation
         if not user.is_authenticated or not user.is_staff or not user.ngo:
             return False
 
-        # 2. Superuser Bypass (ለሲስተም ኦዲት እና ቁጥጥር)
+        # 2. Audit/System Override
         if user.is_superuser:
             return True
 
         # 3. Role-Based Verification
-        # በ StaffService የተመዘገበውን የሰራተኛ ሮል ከ NGOStaff ሞዴል እናነባለን
+        # Validates the 'staff_role' attribute stored in the NGOStaff registry.
         try:
             staff_profile = NGOStaff.objects.get(
                 user=user, 
                 ngo=user.ngo, 
-                is_active=True # በ StaffService.update_staff_status የሚቀየር
+                is_active=True
             )
             
-            # ሰርቪሱ በምዝገባ ወቅት የሰጠውን ሮል እዚህ ጋር እናረጋግጣለን
             if staff_profile.staff_role == C.ROLES['ACCOUNTANT']:
                 return True
             
@@ -280,56 +300,54 @@ class IsAccountantOnly(permissions.BasePermission):
             )
 
         except NGOStaff.DoesNotExist:
-            # ሰራተኛው በ StaffService ካልተመዘገበ ወይም ከተሰረዘ
             return False
 
-# ==========================================
-# 4. SECURITY & RELIABILITY GUARDS
-# ==========================================
 class IsMFAEnforced(permissions.BasePermission):
     """
     SRS Section 5.1.1-D & Profile/Staff Service Integration:
-    በ ProfileService የተቀመጠውን የደህንነት ፖሊሲ ያስከብራል።
-    በተለይ ለ NGO ሰራተኞች እና አድሚኖች MFA መኖሩን በር ላይ ሆኖ ያረጋግጣል።
+    Enforces the mandatory Multi-Factor Authentication (MFA) policy for 
+    privileged accounts (Staff and Admins) as defined in ProfileService.
     """
 
-    message = "ይህንን ተግባር ለማከናወን ባለሁለት ደረጃ ማረጋገጫ (MFA) ማብራት አለብዎት።"
+    message = "Security Requirement: Multi-Factor Authentication (MFA) must be enabled to perform this action."
 
     def has_permission(self, request, view):
         user = request.user
         
-        if not user.is_authenticated:
+        if not user or not user.is_authenticated:
             return False
 
-        # 1. MFA Enforced Check
-        # በ ProfileService.toggle_mfa እና በ StaffService.add_staff 
-        # ሰራተኛው mfa_enabled=True መደረጉን እናረጋግጣለን።
+        # 1. MFA Integrity Check
+        # Validates the mfa_enabled flag, which is strictly set during 
+        # ProfileService.toggle_mfa and StaffService.add_staff.
         if user.mfa_enabled:
             return True
 
-        # 2. የደህንነት ፖሊሲ ጥሰት (Policy Violation)
-        # ሰራተኛ ሆኖ MFA ካልበራ (ለምሳሌ በስህተት ቢጠፋ) ወዲያውኑ ይታገዳል
+        # 2. Policy Enforcement
+        # Blocks access if a privileged account attempts an action without MFA.
         raise PermissionDeniedError(
             detail=self.message,
             code="mfa_required_for_action"
         )
+
+
 class FaydaCircuitBreaker(permissions.BasePermission):
     """
     SRS Section 5.2.1 & IdentityVerificationService Integration:
-    የፋይዳ API መቆራረጥ ካጋጠመው፣ IdentityVerificationService ጋር ሳይደረስ 
-    ጥያቄውን 'Fail Fast' በማድረግ ሲስተሙ እንዳይጨናነቅ ይከላከላል።
+    Implements a 'Fail-Fast' mechanism. If the National ID (Fayda) API 
+    is down, it blocks requests at the gate to prevent system congestion.
     """
 
     def has_permission(self, request, view):
-        # 1. የ Circuit Breaker ሁኔታን ከ utils/cache መፈተሽ
-        # በ IdentityVerificationService.upgrade_to_level_2 ላይ 
-        # የተቀመጠውን ተመሳሳይ የጤንነት ፍተሻ (Health Check) ይጠቀማል።
+        # 1. Evaluate Circuit Status
+        # Checks the cached health status of the external Fayda API using utils.
+        # This aligns with the error handling in IdentityVerificationService.upgrade_to_level_2.
         if check_fayda_circuit_breaker():
             return True
 
-        # 2. ሰርቪሱ ዝግ ከሆነ ServiceUnavailableError (503) እንወረውራለን
-        # ይህም በ IdentityVerificationService ላይ ካለው የስህተት አይነት ጋር ወጥ ነው።
+        # 2. Resiliency Response
+        # Throws a 503 Service Unavailable error if the external dependency is failing.
         raise ServiceUnavailableError(
-            detail="የፋይዳ ማረጋገጫ አገልግሎት ለጊዜው ስላልተገኘ እባክዎ ጥቂት ቆይተው ይሞክሩ።",
+            detail="The National ID (Fayda) verification service is currently unavailable. Please try again later.",
             code="fayda_service_unavailable"
         )
