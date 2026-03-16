@@ -39,6 +39,7 @@ services:
     env_file: .env  # <--- ዋናው ነጥብ እዚህ ጋር ነው
     volumes:
       - media_data:/app/media
+      - static_data:/app/staticfiles
     ports:
       - "8000:8000"
     depends_on:
@@ -48,3 +49,4 @@ services:
 volumes:
   postgres_data:
   media_data:
+  static_data:
