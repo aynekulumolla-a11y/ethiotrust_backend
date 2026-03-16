@@ -1,7 +1,7 @@
 version: '3.8'
 
 services:
-# 1. Cache & Task Queue
+  # 1. Cache & Task Queue
   redis:
     image: redis:alpine
     container_name: ethiotrust_redis
@@ -9,18 +9,17 @@ services:
       - "6380:6379"
 
   celery:
-    build: .
+    image: aynekulu/ethiotrust-backend:latest # Refers to the image built by GitHub Actions
     container_name: ethiotrust_celery
     command: python -m celery -A api_gateway worker --loglevel=info
     volumes:
-      - .:/app
       - media_data:/app/media
     depends_on:
       - redis
     environment:
       - REDIS_URL=redis://redis:6379/0
 
-  # 2. Database (Local ላይ ብቻ እንዲሰራ)
+  # 2. Database
   db:
     image: postgres:15
     container_name: ethiotrust_db_container
@@ -38,36 +37,30 @@ services:
       timeout: 5s
       retries: 5
 
-  # 3. Django Web Application Service
+  # 3. Django Web Application
   web:
-    build: .
+    image: aynekulu/ethiotrust-backend:latest # Pulls the latest production image
     container_name: ethiotrust_web_container
-    command: python manage.py runserver 0.0.0.0:8000
+    # Removed: 'build: .' and 'command: runserver' for production best practices
     volumes:
-      - .:/app
-      - media_data:/app/media  # <--- Web ምስሎችን እዚህ እንዲያኖር
+      - media_data:/app/media
     ports:
       - "8000:8000"
     environment:
-      # Database & Cache settings
       - DATABASE_URL=${DATABASE_URL:-postgres://ethiotrust_admin:ethiotrust_pass@db:5432/ethiotrust_db}
       - REDIS_URL=redis://redis:6379/0
-      - DEBUG=${DEBUG:-1}
-      
-      # RDS/Remote DB Support (ሰርቨር ላይ እነዚህን .env ውስጥ ስትሞላቸው RDS ይጠቀማል)
+      - DEBUG=${DEBUG:-0} # Production should have DEBUG=0
       - DB_NAME=${DB_NAME}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT}
-      
     depends_on:
       redis:
         condition: service_started
       db:
         condition: service_healthy
-       
 
 volumes:
   postgres_data:
-  media_data: # <--- ምስሎቹን በጋራ እንዲይዝልህ እዚህ ጋር ፍጠረው
+  media_data:
