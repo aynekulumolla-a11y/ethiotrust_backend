@@ -6,7 +6,7 @@ Handles financial transactions, including:
 - Asynchronous Webhook processing for payment verification
 """
 
-ffrom django.urls import path
+from django.urls import path
 from .views import DonationInitiateView, ChapaWebhookView
 
 urlpatterns = [
