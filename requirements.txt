@@ -1,18 +1,18 @@
 # Django Core & Server
-Django==5.0.2
-gunicorn==21.2.0
+Django==5.1.15
+gunicorn==22.0.0
 django-environ
 # Database Driver
 psycopg2-binary==2.9.9
 
 # API Framework
-djangorestframework==3.14.0
+djangorestframework==3.15.2
 django-cors-headers==4.3.1
 
 # Authentication & JWT
-djangorestframework-simplejwt==5.3.1
+djangorestframework-simplejwt==5.5.1
 dj-rest-auth==5.0.2
-django-allauth==0.61.1
+django-allauth==65.14.1
 
 # MFA / 2FA
 pyotp==2.9.0
@@ -28,13 +28,13 @@ django-redis==5.4.0
 drf-spectacular==0.27.2
 
 # Image Handling
-Pillow==10.2.0
+Pillow==12.1.1
 pytesseract==0.3.10
 pdf2image==1.16.3
 
 # Security & Utilities
 python-decouple==3.8
-requests==2.31.0
+requests==2.32.4
 django-ratelimit==4.1.0
 python-dotenv==1.0.1
 django-filter==24.2
