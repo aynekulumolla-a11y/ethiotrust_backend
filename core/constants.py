@@ -1,30 +1,35 @@
-# core/constants.py
+"""
+Global Constants for the EthioTrust Backend.
 
-# ==========================================
-# 1. FINANCIAL & BUSINESS LOGIC (Chapter 1)
-# ==========================================
+This module contains all business logic limits, roles, status codes, 
+and system-wide configurations to ensure consistency across modules.
+"""
+# =============================================================================
+# 1. FINANCIAL & BUSINESS LOGIC
+# =============================================================================
 FEES = {
-    'PLATFORM': 5.0,     # 5% platform maintenance fee
-    'NGO_SHARE': 95.0    # 95% net disbursement to NGO
+    'PLATFORM_PERCENTAGE': 5.0,     # 5% platform maintenance fee
+    'NGO_SHARE_PERCENTAGE': 95.0    # 95% net disbursement to NGO
 }
 
 LIMITS = {
     'MIN_DONATION_ETB': 5.0,
-    'L1_MAX_DONATION_ETB': 5000.0,  # Max donation without Fayda ID
+    'L1_MAX_DONATION_ETB': 5000.0,  # Max donation without Fayda ID verification
 }
+
 
 COMPLIANCE = {
     'POD_DUE_DAYS': 30,             # Days allowed to upload Proof of Disbursement
 }
 
-# ==========================================
-# 2. IDENTITY & ACCESS MANAGEMENT (Chapter 2)
-# ==========================================
+# =============================================================================
+# 2. IDENTITY & ACCESS MANAGEMENT (IAM)
+# =============================================================================
 ROLES = {
     'INDIVIDUAL': 'INDIVIDUAL',
     'NGO_ADMIN': 'NGO_ADMIN',
-    'REVIEWER': 'Reviewer',
-    'ACCOUNTANT': 'Accountant',
+    'REVIEWER': 'REVIEWER',
+    'ACCOUNTANT': 'ACCOUNTANT',
     'SUPER_ADMIN': 'SUPER_ADMIN'
 }
 
@@ -34,7 +39,6 @@ AUTH_PROVIDERS = {
     'FACEBOOK': 'facebook'
 }
 
-# Trust Levels for Progressive KYC
 TRUST_LEVELS = {
     'BASIC': 1,      # Level 1: Phone/Email verified
     'VERIFIED': 2    # Level 2: Fayda (National ID) verified
@@ -64,9 +68,9 @@ FIELD_LIMITS = {
 STORAGE = {
     'MAX_SIZE_MB': 10,
     'ALLOWED_EXTENSIONS': ['pdf', 'jpg', 'jpeg', 'png'],
-    'POD_DIR': 'compliance/pods/',      # የገንዘብ ክፍያ ማረጋገጫዎች
-    'NGO_DIR': 'identity/ngo_docs/',    # የድርጅት ምስረታ ሰነዶች
-    'EVIDENCE_DIR': 'campaigns/evidence/' # <--- አዲስ፡ ለካምፔይን ማስረጃዎች
+    'POD_DIR': 'compliance/pods/',      # Proof of Disbursement storage
+    'NGO_DIR': 'identity/ngo_docs/',    # NGO registration documents
+    'EVIDENCE_DIR': 'campaigns/evidence/' # Campaign supporting evidence
 }
 
 # Localization
@@ -128,9 +132,9 @@ ERROR_CODES = {
 CAMPAIGN_STATUS = {
     'PENDING': 'PENDING',
     'OCR_VERIFIED': 'OCR_VERIFIED',
-    'PENDING_MANUAL': 'PENDING_MANUAL', # OCR አጠራጣሪ ሲሆን
+    'PENDING_MANUAL': 'PENDING_MANUAL', 
     'LIVE': 'LIVE',
-    'REJECTED': 'REJECTED',             # ውድቅ ሲደረግ
+    'REJECTED': 'REJECTED',             
     'COMPLETED': 'COMPLETED',
     'LOCKED': 'LOCKED'
 }
@@ -139,29 +143,28 @@ CAMPAIGN_STATUS = {
 # 7. OCR & VETTING CONFIG (Chapter 3)
 # ==========================================
 OCR_CONFIG = {
-    'MIN_CONFIDENCE': 0.60,         # ከ 60% በታች ከሆነ በራስ-ሰር Reject ይደረጋል
-    'STAMP_REQUIRED': True,         # የሆስፒታል/ተቋም ማህተም መገኘት አለበት
-    'MAX_RETRIES': 3,               # OCR ስራ ካልተሳካ የሚደገምበት ብዛት
-    'INITIAL_BACKOFF_SEC': 30       # ስህተት ሲፈጠር ቆይቶ የሚሞክርበት ሰከንድ
+    'MIN_CONFIDENCE': 0.60,         
+    'STAMP_REQUIRED': True,         
+    'MAX_RETRIES': 3,               
+    'INITIAL_BACKOFF_SEC': 30       
 }
 
 # ==========================================
 # 8. PAYMENT & TRANSACTION SAFETY (Chapter 3 & 5)
 # ==========================================
 TRANSACTION_CONFIG = {
-    'IDEMPOTENCY_HEADER': 'X-Idempotency-Key', # ደጋግሞ ክፍያ እንዳይፈጸም መከላከያ
-    'USE_ATOMIC_TRANSACTIONS': True,           # 95/5 ክፍፍሉ አንዱ ከከሸፈ ሌላውም እንዲሰረዝ
+    'IDEMPOTENCY_HEADER': 'X-Idempotency-Key', 
+    'USE_ATOMIC_TRANSACTIONS': True,           
     'GATEWAY_CHAPA': 'CHAPA'
 }
 
 # ==========================================
 # 9. PERFORMANCE & INDEX NAMES (Chapter 4)
 # ==========================================
-# በምዕራፍ 4 ላይ የተገለጹት ትክክለኛ የኢንዴክስ ስሞች ለሚግራቤሽን (Migration) ይጠቅማሉ
 DB_INDEXES.update({
     'TX_CHAPA_REF': 'idx_tx_chapa_ref',
     'POD_DEADLINE': 'idx_pod_deadline',
-    'CAMPAIGN_SEARCH': 'idx_search_title'  # GIN Index ለፍለጋ
+    'CAMPAIGN_SEARCH': 'idx_search_title'  
 })
 
 # ==========================================
