@@ -1,17 +1,15 @@
 version: '3.8'
 
 services:
-  # 1. Distributed In-Memory Cache and Message Broker
+  # 1. Cache & Task Queue
   redis:
     image: redis:alpine
     container_name: ethiotrust_redis
-    restart: always
     ports:
       - "6380:6379"
 
-  # 2. Celery Worker for Asynchronous Task Processing
   celery:
-    image: aynekulu/ethiotrust-backend:latest
+    image: aynekulu/ethiotrust-backend:latest # Refers to the image built by GitHub Actions
     container_name: ethiotrust_celery
     command: python -m celery -A api_gateway worker --loglevel=info
     volumes:
@@ -21,11 +19,10 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379/0
 
-  # 3. Relational Database Service (PostgreSQL)
+  # 2. Database
   db:
     image: postgres:15
     container_name: ethiotrust_db_container
-    restart: always
     volumes:
       - postgres_data:/var/lib/postgresql/data/
     environment:
@@ -40,21 +37,19 @@ services:
       timeout: 5s
       retries: 5
 
-  # 4. Django Application Gateway Service (Main Web Interface)
+  # 3. Django Web Application
   web:
-    image: aynekulu/ethiotrust-backend:latest
+    image: aynekulu/ethiotrust-backend:latest # Pulls the latest production image
     container_name: ethiotrust_web_container
-    restart: always
+    # Removed: 'build: .' and 'command: runserver' for production best practices
     volumes:
       - media_data:/app/media
     ports:
       - "8000:8000"
     environment:
-      # Database connection string fallback for containerized postgres
       - DATABASE_URL=${DATABASE_URL:-postgres://ethiotrust_admin:ethiotrust_pass@db:5432/ethiotrust_db}
       - REDIS_URL=redis://redis:6379/0
-      - DEBUG=${DEBUG:-0}
-      # Environment variables for production-specific database configurations
+      - DEBUG=${DEBUG:-0} # Production should have DEBUG=0
       - DB_NAME=${DB_NAME}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
@@ -66,7 +61,6 @@ services:
       db:
         condition: service_healthy
 
-# Persistent Volume Definitions
 volumes:
   postgres_data:
   media_data:
