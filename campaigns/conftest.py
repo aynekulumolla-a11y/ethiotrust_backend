@@ -1,8 +1,7 @@
 import pytest
 from identity.models import User, NGO
-from campaigns.models import CampaignCategory, CategoryRequirement
-from django.utils import timezone
-from datetime import timedelta
+from campaigns.models import CampaignCategory
+
 
 @pytest.fixture
 def test_user(db):

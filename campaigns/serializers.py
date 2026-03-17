@@ -1,13 +1,19 @@
 import os
 from rest_framework import serializers
-from .models import CampaignCategory, CategoryRequirement,DocumentEvidence,Campaign,ProofOfDelivery,PodReport
+from .models import (
+    CampaignCategory, CategoryRequirement, DocumentEvidence, 
+    Campaign, ProofOfDelivery, PodReport
+)
 from core import constants as C
-from .validators import validate_file_security,validate_campaign_goal, validate_campaign_end_date,validate_file_security,validate_report_reason
+from .validators import (
+    validate_file_security, validate_campaign_goal, 
+    validate_campaign_end_date, validate_report_reason
+)
 
-from core.exceptions import ComplianceError
 class CategoryRequirementSerializer(serializers.ModelSerializer):
     """
-    ለእያንዳንዱ ካቴጎሪ የሚያስፈልጉ ሰነዶችን ዝርዝር የሚያሳይ (Read-only)
+    Read-only view for specific document requirements per category.
+    Includes OCR metadata for automated verification triggers.
     """
     class Meta:
         model = CategoryRequirement
@@ -15,118 +21,87 @@ class CategoryRequirementSerializer(serializers.ModelSerializer):
 
 class CampaignCategorySerializer(serializers.ModelSerializer):
     """
-    የካምፔይን ዘርፎችን ከነመስፈርቶቻቸው የሚያሳይ ዋና ሲሪያላይዘር
+    Main serializer for Campaign Categories.
+    Nests requirements to inform users of mandatory documents before submission.
     """
-    # 'requirements' የሚለው ስም በ Model ላይ ካለው related_name ጋር ተመሳሳይ መሆን አለበት
     requirements = CategoryRequirementSerializer(many=True, read_only=True)
     
     class Meta:
         model = CampaignCategory
         fields = [
-            'id', 
-            'name', 
-            'description', 
-            'is_active', 
-            'ocr_template_id', 
-            'requirements', 
-            'created_at'
+            'id', 'name', 'description', 'is_active', 
+            'ocr_template_id', 'requirements', 'created_at'
         ]
         read_only_fields = ['created_at']
 
     def validate_name(self, value):
-        """
-        የካቴጎሪ ስም ርዝመት ከ constants.py በላይ እንዳይሆን መከላከያ
-        """
+        """Ensures the category name adheres to global field limits."""
         if len(value) > C.FIELD_LIMITS['NAME']:
             raise serializers.ValidationError(
-                f"የዘርፉ ስም ከ {C.FIELD_LIMITS['NAME']} ቁምፊዎች መብለጥ የለበትም።"
+                f"Category name must not exceed {C.FIELD_LIMITS['NAME']} characters."
             )
         return value
- # ቀደም ብለን የሰራነው ቫሊደተር
 
 class DocumentEvidenceSerializer(serializers.ModelSerializer):
     """
-    ተጠቃሚው የሚጭናቸውን ማስረጃዎች የሚቀበል እና ለሪቪውየሩ የ OCR ውጤት የሚያሳይ
+    Handles evidence uploads and provides nested OCR analysis results for auditors.
     """
     file = serializers.FileField(validators=[validate_file_security])
-    
-    # አዲስ፡ የ OCR ውጤቱን ለሪቪውየሩ ለማሳየት (Read-only)
     ocr_details = serializers.SerializerMethodField()
 
     class Meta:
         model = DocumentEvidence
         fields = [
-            'id', 
-            'requirement', 
-            'file', 
-            'file_hash', 
-            'file_type', 
-            'uploaded_at',
-            'ocr_details' # አዲስ ተጨምሯል
+            'id', 'requirement', 'file', 'file_hash', 
+            'file_type', 'uploaded_at', 'ocr_details'
         ]
         read_only_fields = ['file_hash', 'file_type', 'uploaded_at', 'ocr_details']
 
     def get_ocr_details(self, obj):
         """
-        ከዚህ ፋይል ጋር የተያያዘውን የ OCR ውጤት (Score, Fraud, Keywords) ያመጣል።
+        Retrieves consolidated OCR data (Confidence Score, Fraud Flags) 
+        associated with this document instance.
         """
-        # በ OCRResult ሞዴል ላይ evidence = OneToOneField(DocumentEvidence, related_name='ocr_result') ካልህ፡
-        ocr = obj.ocr_results.first()
+        ocr = obj.ocr_results.first() # Using related_name from OCRResult model
         
         if ocr:
             return {
                 "confidence_score": ocr.confidence_score,
                 "is_fraudulent": ocr.is_fraudulent,
+                "has_stamp": ocr.has_hospital_stamp,
                 "matched_keywords": ocr.extracted_json.get('matched_keywords', []),
-                # "raw_text": ocr.extracted_json.get('raw_text') # ሪቪውየሩ ሙሉ ጽሁፉን እንዲያይ ከፈለግክ
             }
         return None
 
-    def validate(self, attrs):
-        # የነበረው ቫሊደተር እንዳለ ይቀጥላል
-        return attrs
 class CampaignDetailSerializer(serializers.ModelSerializer):
     """
-    ለሪቪውየር (Reviewer) ዝርዝር መረጃ ከነ OCR ውጤቱ እና ከነ ማስረጃው የሚያሳይ።
+    Comprehensive view for auditing and detail display.
+    Includes deep-nesting of evidence and their respective OCR status.
     """
-    # ቀደም ብለን የሰራነውን DocumentEvidenceSerializer (ocr_details ያለበትን) እንጠቀማለን
     evidences = DocumentEvidenceSerializer(many=True, read_only=True)
-    
-    # ተጨማሪ መረጃዎችን ለንባብ እንዲያመቹ ማውጣት
     category_name = serializers.ReadOnlyField(source='category.name')
-    ngo_name = serializers.ReadOnlyField(source='ngo.name')
+    ngo_name = serializers.ReadOnlyField(source='ngo.ngo_name')
     user_full_name = serializers.ReadOnlyField(source='user.full_name')
-    
-    # የሁኔታው (Status) የጽሁፍ መግለጫ (ለምሳሌ፡ 'OCR_VERIFIED' -> 'OCR የተረጋገጠ')
     status_display = serializers.CharField(source='get_status_display', read_only=True)
 
     class Meta:
         model = Campaign
         fields = [
-            'id', 
-            'title', 
-            'description', 
-            'status', 
-            'status_display',
-            'is_high_risk', # ይህ ለሪቪውየሩ 'Fraud Badge' ለማሳየት ይጠቅማል
-            'goal_amount', 
-            'end_date', 
-            'category_name', 
-            'ngo_name', 
-            'user_full_name',
-            'evidences', # እያንዳንዱ ማስረጃ ከነ OCR ውጤቱ እዚህ ይገባል
-            'rejection_reason', # ውድቅ ተደርጎ ከሆነ ምክንያቱ እዚህ ይታያል
-            'created_at'
+            'id', 'title', 'description', 'status', 'status_display',
+            'is_high_risk', 'goal_amount', 'end_date', 'category_name', 
+            'ngo_name', 'user_full_name', 'evidences', 
+            'rejection_reason', 'created_at'
         ]
-        read_only_fields = fields # ሁሉም ለንባብ ብቻ ናቸው
+        read_only_fields = fields # All detailed view fields are read-only
+        
 class CampaignCreateSerializer(serializers.ModelSerializer):
     """
-    አዲስ ካምፔይን ለመፍጠር እና ማስረጃዎችን በአንድ ላይ ለመቀበል
+    Handles the registration of new campaigns along with multiple evidence files.
+    Ensures financial and temporal constraints are met before database entry.
     """
-    # ማስረጃዎችን በዝርዝር (List) መልክ ለመቀበል
+    # Accepts evidence as a list of objects in a single request
     evidences = DocumentEvidenceSerializer(many=True, write_only=True, required=False)
     
-    # በ validators.py የሰራናቸውን ህጎች እዚህ እንጠቀማለን
     goal_amount = serializers.DecimalField(
         max_digits=15, 
         decimal_places=2, 
@@ -141,27 +116,17 @@ class CampaignCreateSerializer(serializers.ModelSerializer):
             'goal_amount', 'end_date', 'evidences'
         ]
 
-    # campaigns/serializers.py
-
-    def validate(self, attrs):
-        """
-        የ evidences ፍተሻን ከዚህ እናስወጣዋለን ምክንያቱም ዳታው 
-        በ View ውስጥ ስለሚሰበሰብ ሴሪያላዘሩ ጋር አይደርስም።
-        """
-        return attrs
-
     def create(self, validated_data):
         """
-        ይህ ክፍል ካምፔይኑን እና ማስረጃዎቹን በዳታቤዝ ውስጥ ያስቀምጣል
-        ማሳሰቢያ፦ ይህንን ወደ Service Layer መውሰድ ይቻላል (Recommended)
+        Creates a Campaign instance and its associated Evidence records.
+        Note: Moving this logic to services.py is recommended for complex workflows.
         """
-        evidences_data = validated_data.pop('evidences')
-        # ተጠቃሚውን ከሪኩዌስቱ ኮንቴክስት እንወስዳለን
+        evidences_data = validated_data.pop('evidences', [])
         validated_data['user'] = self.context['request'].user
         
         campaign = Campaign.objects.create(**validated_data)
         
-        # ማስረጃዎቹን መፍጠር
+        # Batch create evidence objects
         for evidence in evidences_data:
             DocumentEvidence.objects.create(campaign=campaign, **evidence)
             
@@ -169,81 +134,63 @@ class CampaignCreateSerializer(serializers.ModelSerializer):
 
 class ProofOfDeliverySerializer(serializers.ModelSerializer):
     """
-    NGOው የገንዘብ ማከፋፈያ ማስረጃ (ደረሰኝ/ፎቶ) የሚጭንበት ሲሪያላይዘር
+    Used by NGOs to upload official receipts/proof after fund disbursement.
+    Implements strict status checks to ensure PoDs are only linked to completed campaigns.
     """
-    # ፋይሉን በምንቀበልበት ጊዜ የደህንነት እና የመጠን ፍተሻ እናደርጋለን
     evidence_url = serializers.FileField(validators=[validate_file_security])
 
     class Meta:
         model = ProofOfDelivery
         fields = [
-            'id', 
-            'campaign', 
-            'ngo', 
-            'evidence_url', 
-            'submission_date', 
-            'report_count', 
-            'is_under_investigation', 
-            'uploaded_by'
+            'id', 'campaign', 'ngo', 'evidence_url', 'submission_date', 
+            'report_count', 'is_under_investigation', 'uploaded_by'
         ]
-        # እነዚህ ፊልዶች በሲስተሙ የሚሞሉ ስለሆኑ ተጠቃሚው (NGO) አይነካቸውም
         read_only_fields = [
-            'submission_date', 
-            'report_count', 
-            'is_under_investigation', 
-            'uploaded_by'
+            'submission_date', 'report_count', 'is_under_investigation', 'uploaded_by'
         ]
 
     def validate_campaign(self, value):
-        """
-        ካምፔይኑ መጠናቀቁን (COMPLETED) ማረጋገጫ ሎጂክ እዚህ ማከል ይቻላል
-        """
+        """Verification logic: Only 'COMPLETED' campaigns can accept Proof of Delivery."""
         if value.status != C.CAMPAIGN_STATUS['COMPLETED']:
             raise ComplianceError(
-                detail="ማስረጃ (PoD) መጫን የሚቻለው ለተጠናቀቁ ካምፔይኖች ብቻ ነው።",
+                detail="Proof of Delivery can only be uploaded for COMPLETED campaigns.",
                 code="CAMPAIGN_NOT_COMPLETED"
             )
         return value
 
-    
-
-
 class PodReportSerializer(serializers.ModelSerializer):
     """
-    ተጠቃሚዎች በ NGO ማስረጃ ላይ ቅሬታ የሚያቀርቡበት ሲሪያላይዘር
+    Enables community flagging of suspicious Proofs of Delivery.
+    Includes deduplication and automatic counter-incrementing logic.
     """
-    # ምክንያቱ በቂ መሆኑን ለማረጋገጥ ቫሊደተሩን እንጠቀማለን
     reason = serializers.CharField(validators=[validate_report_reason])
 
     class Meta:
         model = PodReport
         fields = ['id', 'pod', 'user', 'reason', 'reported_at']
-        # ተጠቃሚው እና ሰዓቱ በሲስተሙ ስለሚሞሉ read_only ይሆናሉ
         read_only_fields = ['user', 'reported_at']
 
     def validate(self, attrs):
-        """
-        አንድ ተጠቃሚ አንድን PoD ከአንድ ጊዜ በላይ ሪፖርት እንዳያደርግ መከላከያ
-        """
+        """Prevents duplicate reporting by the same user on the same PoD."""
         user = self.context['request'].user
         pod = attrs.get('pod')
         
         if PodReport.objects.filter(user=user, pod=pod).exists():
             raise ComplianceError(
-                detail="ይህንን ማስረጃ ቀደም ብለው ሪፖርት አድርገዋል።",
+                detail="You have already flagged this Proof of Delivery.",
                 code="DUPLICATE_REPORT"
             )
         return attrs
 
     def create(self, validated_data):
         """
-        ሪፖርቱን የላከውን ተጠቃሚ መመዝገብ እና በ ProofOfDelivery ቴብል ላይ 
-        የሪፖርት ብዛቱን (report_count) በአንድ መጨመር።
+        Registers the report and updates the PoD report counter.
+        Ideally, the counter increment should be handled via a Post-Save Signal.
         """
         validated_data['user'] = self.context['request'].user
         report = super().create(validated_data)
         
-        # በ PoD ቴብል ላይ ያለውን ቆጣሪ ማሳደግ (ይህ በ Signal ቢሰራ ይመረጣል ግን ለጊዜው እዚህ ይሁን)
+        # Increment the flag counter on the associated PoD record
         pod = report.pod
         pod.report_count += 1
         pod.save()

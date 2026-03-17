@@ -17,41 +17,31 @@ from campaigns.validators import (
 
 class TestCampaignValidatorsUnit:
     
-    # 1. የገንዘብ መጠን ፍተሻ
     def test_validate_campaign_goal_success(self):
-        # 500 ብር ትክክል ስለሆነ ምንም ስህተት መፈጠር የለበትም
         validate_campaign_goal(500)
 
     def test_validate_campaign_goal_fails(self):
-        # 0 ወይም ከዜሮ በታች ሲሆን ComplianceError መወርወር አለበት
         with pytest.raises(ComplianceError) as exc:
             validate_campaign_goal(0)
         assert exc.value.code == "INVALID_GOAL_AMOUNT"
 
-    # 2. የቀን ፍተሻ
     def test_validate_campaign_end_date_success(self):
-        # ከዛሬ 10 ቀን በኋላ ያለ ቀን ትክክል ነው
         future_date = timezone.now() + timedelta(days=10)
         validate_campaign_end_date(future_date)
 
     def test_validate_campaign_end_date_fails(self):
-        # ያለፈ ቀን ሲሰጥ ComplianceError መወርወር አለበት
         past_date = timezone.now() - timedelta(days=1)
         with pytest.raises(ComplianceError) as exc:
             validate_campaign_end_date(past_date)
         assert exc.value.code == "INVALID_END_DATE"
 
-    # 3. የፋይል ደህንነት ፍተሻ (Security)
     def test_validate_file_security_invalid_extension(self):
-        # .txt ያልተፈቀደ ፋይል ነው (በ constants.py መሰረት)
         bad_file = SimpleUploadedFile("test.txt", b"some content")
         with pytest.raises(EthioTrustException) as exc:
             validate_file_security(bad_file)
-        assert "ያልተፈቀደ የፋይል አይነት" in str(exc.value.detail)
+        assert "not allowed file type" in str(exc.value.detail)
 
     def test_validate_file_security_too_large(self):
-        # በጣም ትልቅ ፋይል (ከ MAX_SIZE_MB በላይ)
-        # ለቴስት እንዲመቸን 11MB ፋይል እንፍጠር (constants ላይ 10 ከሆነ)
         large_content = b"0" * (11 * 1024 * 1024) 
         large_file = SimpleUploadedFile("big.jpg", large_content, content_type="image/jpeg")
         
@@ -59,18 +49,15 @@ class TestCampaignValidatorsUnit:
             validate_file_security(large_file)
         assert exc.value.code == "FILE_TOO_LARGE"
 
-    # 4. የሪፖርት ምክንያት ፍተሻ
     def test_validate_report_reason_too_short(self):
-        # ከ 10 ፊደል በታች ሲሆን
         with pytest.raises(EthioTrustException) as exc:
-            validate_report_reason("አጭር")
+            validate_report_reason("short")
         assert exc.value.code == "REPORT_TOO_SHORT"
 @pytest.mark.django_db
 class TestCampaignModelsUnit:
 
     # 1. Campaign Model Test
     def test_campaign_creation_defaults(self, test_user, test_ngo, medical_category):
-        """ካምፔይን ሲፈጠር Default Status 'PENDING' መሆኑን ማረጋገጥ"""
         campaign = Campaign.objects.create(
             user=test_user,
             ngo=test_ngo,
@@ -84,9 +71,8 @@ class TestCampaignModelsUnit:
         assert campaign.current_balance == 0.00
         assert campaign.is_high_risk is False
 
-    # 2. DocumentEvidence Hash Logic Test (ይህ በጣም ወሳኝ ነው)
+    # 2. DocumentEvidence Hash Logic Test 
     def test_document_evidence_auto_fields(self, test_user, test_ngo, medical_category):
-        """DocumentEvidence ሲቀመጥ Hash እና File Type በራሱ መፈጠሩን ማረጋገጥ"""
         campaign = Campaign.objects.create(
             user=test_user, ngo=test_ngo, category=medical_category,
             title="Test", goal_amount=100, end_date=timezone.now() + timedelta(days=1)
@@ -106,7 +92,6 @@ class TestCampaignModelsUnit:
 
     # 3. Category Unique Constraint Test
     def test_category_unique_name(self):
-        """ተመሳሳይ ስም ያለው ካቴጎሪ መፍጠር አለመቻሉን ማረጋገጥ"""
         from django.db import IntegrityError
         CampaignCategory.objects.create(name="Education")
         with pytest.raises(IntegrityError):
@@ -132,7 +117,7 @@ class TestCampaignServicesUnit:
 
     @patch('campaigns.tasks.trigger_ocr_vetting.delay')
     @patch('campaigns.tasks.notify_campaign_status.delay')
-    def test_initiate_campaign_logic(self, mock_notify, mock_ocr, test_user, test_ngo, medical_category):
+    def test_initiate_campaign_logic(self, test_user, test_ngo, medical_category):
         campaign_data = {
             'title': 'Test Service Campaign',
             'goal_amount': 10000,
@@ -142,7 +127,6 @@ class TestCampaignServicesUnit:
         }
         
         requirement = medical_category.requirements.create(document_name="Test Doc")
-        # ከ MagicMock ይልቅ SimpleUploadedFile እንጠቀም
         test_file = SimpleUploadedFile("test.jpg", b"file_content", content_type="image/jpeg")
         evidences_data = [{'requirement': requirement, 'file': test_file}]
 
@@ -152,8 +136,6 @@ class TestCampaignServicesUnit:
         assert Campaign.objects.filter(id=campaign.id).exists()
 
     def test_approve_campaign_tenant_isolation_fails(self, test_user, test_ngo, medical_category):
-        """የሌላ NGO ሰራተኛ የሌላን ድርጅት ካምፔይን ማጽደቅ አለመቻሉን (Security) ያረጋግጣል።"""
-        # 1. ካምፔይን መፍጠር
         campaign = Campaign.objects.create(
             user=test_user, ngo=test_ngo, category=medical_category,
             title="Isolated Campaign", goal_amount=1000, 
@@ -161,20 +143,17 @@ class TestCampaignServicesUnit:
             end_date=timezone.now() + timezone.timedelta(days=5)
         )
 
-        # 2. የሌላ NGO ሰራተኛ መፍጠር
         from identity.models import User, NGO
         other_user = User.objects.create_user(email="intruder@ngo2.com", password="pass")
         other_ngo = NGO.objects.create(ngo_name="NGO 2", license_number="L2", admin_user=other_user)
         other_user.ngo = other_ngo
         other_user.save()
 
-        # 3. ማጽደቅ ሲሞክር መከልከሉን ማረጋገጥ
         with pytest.raises(PermissionDeniedError) as exc:
             CampaignApprovalService.approve_campaign(campaign.id, other_user)
         assert exc.value.code == "tenant_isolation_breach"
 
     def test_claim_campaign_already_assigned(self, test_user, test_ngo, medical_category):
-        """አንድ ካምፔይን በሌላ ሰው ከተያዘ (Claim) ዳግም መያዝ አለመቻሉን ያረጋግጣል።"""
         staff1 = test_user # NGO Admin
         staff2 = User.objects.create_user(email="staff2@ngo.com", password="pass")
         
@@ -182,7 +161,7 @@ class TestCampaignServicesUnit:
             user=test_user, ngo=test_ngo, category=medical_category,
             title="Claim Test", goal_amount=1000, 
             status=C.CAMPAIGN_STATUS['PENDING'],
-            assigned_to=staff1, # ቀድሞ ለ staff1 ተሰጥቷል
+            assigned_to=staff1, 
             end_date=timezone.now() + timezone.timedelta(days=5)
         )
 
@@ -191,9 +170,8 @@ class TestCampaignServicesUnit:
 
     @patch('campaigns.tasks.notify_campaign_status.delay')
     def test_reject_campaign_logic(self, mock_notify, test_user, test_ngo, medical_category):
-        """ካምፔይን ውድቅ ሲደረግ ስታተሱ መቀየሩን እና ምክንያቱ መመዝገቡን ያረጋግጣል።"""
+    
         
-        # 1. መጀመሪያ ሰራተኛውን ከ NGOው ጋር እናያይዘው (ይህ ነው የጎደለው)
         test_user.ngo = test_ngo
         test_user.save()
         
@@ -207,8 +185,7 @@ class TestCampaignServicesUnit:
             end_date=timezone.now() + timezone.timedelta(days=5)
         )
 
-        reason = "ሰነዱ ግልጽ አይደለም"
-        # አሁን test_user የዚህ NGO አባል ስለሆነ Access Denied አይመጣም
+        reason = "document is not clear"
         CampaignApprovalService.reject_campaign(campaign.id, test_user, reason)
 
         campaign.refresh_from_db()

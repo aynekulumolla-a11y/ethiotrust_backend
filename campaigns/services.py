@@ -1,44 +1,38 @@
 import logging
-import re
 from django.db import transaction
-from django.utils import timezone
 from core import constants as C
-from core.exceptions import ComplianceError, IdentityError,PermissionDeniedError, ComplianceError
-from .models import Campaign, DocumentEvidence, CampaignCategory, CategoryRequirement, PodReport, ProofOfDelivery
-from identity.services import ComplianceService  # ለ Hard-Lock ቼክ
-import pytesseract
-from PIL import Image
+from core.exceptions import PermissionDeniedError
+from .models import Campaign, DocumentEvidence, ProofOfDelivery
 from campaigns.tasks import trigger_ocr_vetting, notify_campaign_status
-from datetime import timedelta
 from audit.services import AuditService
-
-
 
 logger = logging.getLogger(__name__)
 
 class CampaignLifecycleService:
     """
     SRS Section 2.3.2, 3.6 & 4.2: 
-    የካምፔይንን ጅማሬ፣ ማስረጃዎችን እና የህግ ተገዢነትን (Compliance) በአንድ ላይ የሚመራ።
+    Orchestrates campaign initiation, evidence management, and compliance workflows.
     """
 
     @staticmethod
     @transaction.atomic
     def initiate_campaign(user, campaign_data, evidences_data):
         """
-        አዲስ ካምፔይን ይፈጥራል፣ ሰነዶችን ይመዘግባል፣ ከዚያም OCR እና ኢሜይል ታስኮችን ይቀሰቅሳል።
+        Creates a new campaign, registers documents, and triggers background OCR vetting.
+        Ensures all actions are logged in the Audit Trail.
         """
-        # 1. ካምፔይን ዳታ ውስጥ 'evidences' ካለ እናጸዳዋለን (በሞዴሉ ውስጥ ስለሌለ)
+        # 1. Clean data: Remove nested evidence data as it's not a direct Campaign field
         campaign_data.pop('evidences', None)
         
-        # 2. Campaign Object Creation
-        # መጀመሪያ ስታተሱ PENDING ሆኖ ይፈጠራል
+        # 2. Initialize Campaign with PENDING status
         campaign = Campaign.objects.create(
             user=user,
             status=C.CAMPAIGN_STATUS['PENDING'],
             current_balance=0.00,
             **campaign_data
         )
+
+        # 3. Audit Logging: Triggers only after DB commit succeeds
         transaction.on_commit(
             lambda: AuditService.log_action(
                 actor=user,
@@ -53,7 +47,7 @@ class CampaignLifecycleService:
             )
         )
 
-        # 3. Evidence Processing [SRS 2.4.1.4]
+        # 4. Evidence Processing [SRS 2.4.1.4]
         for ev in evidences_data:
             evidence = DocumentEvidence.objects.create(
                 campaign=campaign,
@@ -61,148 +55,133 @@ class CampaignLifecycleService:
                 file=ev['file']
             )
 
-            # ጠቃሚ፡ OCR ታስኩ የሚቀሰቀሰው ዳታቤዙ ሴቭ ማድረጉን ሲያረጋግጥ ብቻ ነው (on_commit)
-            # ይህ 'Race Condition' እንዳይፈጠር ይከላከላል
+            # CRITICAL: Trigger OCR Task only after successful transaction commit
+            # This prevents Celery workers from accessing records that don't exist yet.
             transaction.on_commit(
                 lambda evidence_id=evidence.id: trigger_ocr_vetting.delay(evidence_id)
             )
 
-        # 4. ተጠቃሚው ካምፔይን መፍጠሩን የሚያውቅበት ኢሜይል
+        # 5. Send Status Notification (Background Job)
         transaction.on_commit(
             lambda: notify_campaign_status.delay(campaign.id, 'CREATED')
         )
         
-        logger.info(f"Campaign {campaign.id} initiated by {user.email} with {len(evidences_data)} evidences.")
+        logger.info(f"Campaign {campaign.id} initiated by {user.email} with {len(evidences_data)} documents.")
         return campaign
+
     @staticmethod
     @transaction.atomic
     def handle_pod_upload(campaign, accountant_user, pod_file):
         """
-        SRS 3.4.2.7: PoD ፋይል መቀበያ እና የ Identity Service ትስስር።
+        SRS 3.4.2.7: Manages Proof of Delivery (PoD) uploads and triggers NGO compliance unlocking.
         """
-        # 1. Permission Guard
+        # 1. Authorization Guard
         if accountant_user.role != C.ROLES['ACCOUNTANT']:
-            raise PermissionDeniedError("PoD የመጫን ስልጣን የ Accountant ብቻ ነው።")
+            raise PermissionDeniedError("Only users with the 'Accountant' role can upload PoD files.")
 
-        # 2. ፋይሉን መመዝገብ (ፊልዶቹ ከሞዴሉ ጋር እንዲገጥሙ ተደርጓል)
+        # 2. Register PoD record
         pod_record = ProofOfDelivery.objects.create(
             campaign=campaign,
-            ngo=campaign.ngo,           # ሞዴሉ ngo ስለሚፈልግ መጨመር አለበት
-            evidence_url=pod_file,      # 'document' የነበረው ወደ 'evidence_url' ተቀይሯል
+            ngo=campaign.ngo,
+            evidence_url=pod_file,
             uploaded_by=accountant_user
         )
 
-        # 3. የካምፔይኑን ዳታ ማዘመን
+        # 3. Update Campaign status tracking
         campaign.pod_submitted = True
         campaign.save(update_fields=['pod_submitted'])
 
-        # 4. Identity Service Call
+        # 4. Trigger Identity Compliance: Release potential locks on the NGO
+        # Importing locally to avoid circular dependencies
         from identity.services import ComplianceService
         unlocked = ComplianceService.unlock_after_pod_submission(campaign.ngo)
 
-        logger.info(f"PoD uploaded for Campaign {campaign.pk}. Identity Unlock: {unlocked}")
+        logger.info(f"PoD uploaded for Campaign {campaign.pk}. NGO Auto-Unlock status: {unlocked}")
         return pod_record
-    
+import logging
+from django.db import transaction
+from django.utils import timezone
+from core import constants as C
+from core.exceptions import ComplianceError, PermissionDeniedError
+from .models import Campaign
+from audit.services import AuditService
+from campaigns.tasks import notify_campaign_status
+
+logger = logging.getLogger(__name__)
 
 class CampaignApprovalService:
     """
     SRS Section 3.3 & 3.4.2.3: NGO Staff Approval Logic.
-    ይህ ሰርቪስ በ OCR ያለፉ ካምፔይኖችን ወደ LIVE (ልገሳ መቀበያ) ደረጃ ያሸጋግራል።
+    Manages the lifecycle of a campaign from review assignment (Claim) to final decision.
     """
 
     @staticmethod
     @transaction.atomic
     def claim_campaign(campaign_id, staff_user):
         """
-        ካምፔይንን ለመገምገም መያዝ (Claim)።
-        የሰራተኛ ካምፔይን ከሆነ መገምገም የሚችለው NGO Admin ብቻ ነው።
+        Assigns a campaign to a specific reviewer.
+        Implements self-approval prevention and staff-hierarchy enforcement.
         """
         campaign = Campaign.objects.select_for_update().get(id=campaign_id)
         
-        # 1. ራሱ የፈጠረውን ራሱ እንዳይነካ (Self-Approval Guard)
+        # 1. Self-Approval Guard: A user cannot review their own campaign
         if campaign.user == staff_user:
-            raise PermissionDeniedError("የራስዎን ካምፔይን ማጽደቅ አይችሉም።")
+            raise PermissionDeniedError("You cannot review or approve your own campaign submission.")
 
-        # 2. የሰራተኛ ካምፔይን ከሆነ ሪቪውየሩ NGO_ADMIN መሆኑን ማረጋገጥ
-        # የካምፔይኑ ፈጣሪ (campaign.user) ሰራተኛ (Staff) ከሆነ፡
+        # 2. Staff Hierarchy Guard: If a staff member created the campaign, only an NGO_ADMIN can approve it
         creator_is_staff = campaign.user.role in [C.ROLES['REVIEWER'], C.ROLES['ACCOUNTANT'], C.ROLES['NGO_ADMIN']]
         
         if creator_is_staff and staff_user.role != C.ROLES['NGO_ADMIN']:
             raise PermissionDeniedError(
-                "ይህ ካምፔይን በባልደረባዎ የቀረበ ስለሆነ፣ ማጽደቅ የሚችለው የድርጅቱ Admin ብቻ ነው።"
+                "This campaign was submitted by a staff member and requires NGO Admin approval."
             )
 
         # 3. Tenant Isolation Check
         if not staff_user.is_superuser and campaign.ngo != getattr(staff_user, 'ngo', None):
-             raise PermissionDeniedError("የሌላ ድርጅት ካምፔይን የመነካት ስልጣን የለዎትም።")
+             raise PermissionDeniedError("Tenant Breach: You cannot access campaigns belonging to another NGO.")
 
-        # 4. መደበኛ የሁኔታ ቼኮች (Guard Clauses)
+        # 4. Status and Assignment Guards
         if campaign.assigned_to and campaign.assigned_to != staff_user:
-            raise ComplianceError(f"ይህ ካምፔይን በ {campaign.assigned_to.email} ተይዟል።")
+            raise ComplianceError(f"This campaign is already being reviewed by {campaign.assigned_to.email}.")
 
-        if campaign.status in [C.CAMPAIGN_STATUS['LIVE'], 'REJECTED']:
-             raise ComplianceError("ይህ ካምፔይን ውሳኔ ስላገኘ 'Claim' ማድረግ አይቻልም።")
+        if campaign.status in [C.CAMPAIGN_STATUS['LIVE'], C.CAMPAIGN_STATUS['REJECTED']]:
+             raise ComplianceError("This campaign has already reached a final state and cannot be claimed.")
 
-        # 5. Action
+        # 5. Execute Claim
         campaign.assigned_to = staff_user
         campaign.review_started_at = timezone.now()
         campaign.save()
         
-        logger.info(f"Campaign {campaign_id} claimed by {staff_user.email}")
+        logger.info(f"Campaign {campaign_id} successfully claimed by {staff_user.email}")
         return campaign
+
     @staticmethod
     @transaction.atomic
     def approve_campaign(campaign_id, staff_user):
         """
-        ካምፔይኑን ያጸድቃል፣ ወደ LIVE ይለውጣል፣ እና ልገሳ መቀበል እንዲጀምር ያደርጋል።
+        Transition a campaign to 'LIVE' status, enabling public donations.
+        Triggers audit logs, public timeline events, and user notifications.
         """
-        try:
-            # select_for_update() በመጠቀም ዳታቤዙ ላይ ሎክ (Lock) እናደርጋለን
-            campaign = Campaign.objects.select_for_update().select_related('ngo', 'user').get(id=campaign_id)
-        except Campaign.DoesNotExist:
-            return None
+        campaign = Campaign.objects.select_for_update().select_related('ngo', 'user').get(id=campaign_id)
 
-        # 1. Tenant Isolation Check (ደህንነት)
-        if not staff_user.is_superuser:
-            user_ngo = getattr(staff_user, 'ngo', None)
-            if campaign.ngo != user_ngo:
-                logger.warning(f"Unauthorized access attempt by User {staff_user.pk} on Campaign {campaign_id}")
-                raise PermissionDeniedError(
-                    detail="የሌላ ድርጅት ካምፔይን የማጽደቅ ስልጣን የለዎትም።",
-                    code="tenant_isolation_breach"
-                )
+        # 1. Tenant Isolation
+        if not staff_user.is_superuser and campaign.ngo != getattr(staff_user, 'ngo', None):
+            raise PermissionDeniedError("Access Denied: NGO mismatch.")
 
-        # 2. Status Guard (ሁኔታውን ማረጋገጥ)
-        # OCR_VERIFIED ወይም PENDING_MANUAL ካልሆነ መፅደቅ አይችልም
+        # 2. Status Validation: Only OCR verified or manually escalated campaigns can be approved
         valid_statuses = [C.CAMPAIGN_STATUS['OCR_VERIFIED'], C.CAMPAIGN_STATUS['PENDING_MANUAL']]
-        
         if campaign.status not in valid_statuses:
-             raise ComplianceError(
-                detail=f"ይህ ካምፔይን ባለበት ሁኔታ ({campaign.status}) ማጽደቅ አይቻልም።",
-                code="invalid_approval_state"
-            )
+             raise ComplianceError(f"Campaign in state '{campaign.status}' cannot be approved.")
 
-        # 3. Approve Action
-        campaign.status = C.CAMPAIGN_STATUS['LIVE']
-        campaign.approved_by = staff_user
-        campaign.approved_at = timezone.now()
-        campaign.rejection_reason = None # የነበረ ካለ እንዲጠፋ
-        campaign.save()
-
-      # ... (ከላይ ያለው የ Guard clauses እና Save ኮድ እንዳለ ሆኖ) ...
-
-        # 3. Approve Action
+        # 3. Finalize Approval
         campaign.status = C.CAMPAIGN_STATUS['LIVE']
         campaign.approved_by = staff_user
         campaign.approved_at = timezone.now()
         campaign.rejection_reason = None 
         campaign.save()
 
-        # --- እዚህ ጋር ነው ኦዲቱ የሚገባው ---
-        from audit.services import AuditService 
-
+        # 4. Post-Commit Actions (Auditing & Notifications)
         transaction.on_commit(lambda: (
-            # 1. ለውስጥ ቁጥጥር (Audit Log)
             AuditService.log_action(
                 actor=staff_user,
                 action_type="CAMPAIGN_APPROVE",
@@ -210,53 +189,39 @@ class CampaignApprovalService:
                 target_id=campaign.id,
                 new_val={"status": "LIVE", "approved_by": staff_user.email}
             ),
-            # 2. ለለጋሾች ግልጽነት (Transparency Timeline)
             AuditService.add_to_timeline(
                 campaign=campaign,
                 event_type="APPROVED",
-                description="ካምፔይኑ በNGOው ተገምግሞ ጸድቋል። አሁን ልገሳ መቀበል ይችላል።"
+                description="Campaign reviewed and approved by the NGO. Now accepting donations."
             ),
-            # 3. የኢሜይል ማሳወቂያ
             notify_campaign_status.delay(campaign.id, 'LIVE')
         ))
-        # --------------------------------
 
-        logger.info(f"Campaign {campaign.id} approved by {staff_user.email}. Status: LIVE")
+        logger.info(f"Campaign {campaign.id} approved by {staff_user.email}")
         return campaign
    
     @staticmethod
     @transaction.atomic
     def reject_campaign(campaign_id, staff_user, reason):
         """
-        ካምፔይኑን ውድቅ ያደርጋል (ለምሳሌ ሰነዱ አጠራጣሪ ከሆነ)።
+        Marks a campaign as rejected, requiring a mandatory explanation.
         """
-        try:
-            # select_for_update() በመጠቀም ዳታቤዙ ላይ ሎክ (Lock) እናደርጋለን
-            # select_related('user') ለኢሜይል ታስኩ ዳታ እንዲያዘጋጅ ይረዳዋል
-            campaign = Campaign.objects.select_for_update().select_related('user').get(id=campaign_id)
-        except Campaign.DoesNotExist:
-            return None
+        campaign = Campaign.objects.select_for_update().select_related('user').get(id=campaign_id)
 
-        # 1. Tenant Isolation Check (ደህንነት)
-        if not staff_user.is_superuser:
-            user_ngo = getattr(staff_user, 'ngo', None)
-            if campaign.ngo != user_ngo:
-                logger.warning(f"Unauthorized reject attempt by User {staff_user.pk} on Campaign {campaign_id}")
-                raise PermissionDeniedError(detail="Access Denied.")
+        # 1. Tenant Isolation
+        if not staff_user.is_superuser and campaign.ngo != getattr(staff_user, 'ngo', None):
+            raise PermissionDeniedError("Access Denied.")
 
-        # 2. Reject Action
-        # C.CAMPAIGN_STATUS['REJECTED'] ካለህ እሱን ተጠቀም፣ ካልሆነ 'REJECTED' ይቆይ
-        campaign.status = 'REJECTED' 
-        campaign.rejection_reason = reason # ለተጠቃሚው የሚላክ ምክንያት
-        campaign.reviewed_by = staff_user # ማን እንደገመገመው መመዝገብ (Audit Trail)
+        # 2. Execute Rejection
+        campaign.status = C.CAMPAIGN_STATUS['REJECTED']
+        campaign.rejection_reason = reason 
+        campaign.reviewed_by = staff_user 
         campaign.save()
 
-        # 3. ለተጠቃሚው የውድቅ ምክንያት ኢሜይል መላክ
+        # 3. Notify User
         transaction.on_commit(
             lambda: notify_campaign_status.delay(campaign.id, 'REJECTED')
         )
 
         logger.info(f"Campaign {campaign.id} rejected by {staff_user.email}. Reason: {reason}")
         return campaign
-
-   

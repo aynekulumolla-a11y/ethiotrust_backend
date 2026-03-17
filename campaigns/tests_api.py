@@ -5,8 +5,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 from django.core.files.uploadedfile import SimpleUploadedFile
 from core import constants as C
-from campaigns.models import Campaign, CampaignCategory, CategoryRequirement, ProofOfDelivery
-from django.urls import NoReverseMatch
+from campaigns.models import Campaign, CategoryRequirement, ProofOfDelivery
 
 
 @pytest.mark.django_db
@@ -111,14 +110,14 @@ class TestPublicAndComplianceAPI:
         self.client = APIClient()
 
     def test_get_categories_and_requirements(self, medical_category):
-        """SRS 3.1.2: ዘርፎችን እና መስፈርቶችን ማግኘት መቻሉን ማረጋገጫ"""
+        
         CategoryRequirement.objects.create(
             category=medical_category,
             document_name="Medical Board License",
             is_mandatory=True
         )
         
-        # አንተ ጋር basename='category' ስለሆነ ስሙ 'category-list' ነው
+        
         url = reverse('category-list')
             
         response = self.client.get(url)
@@ -127,7 +126,6 @@ class TestPublicAndComplianceAPI:
         assert len(response.data) > 0
 
     def test_report_pod_api(self, test_user, test_ngo, medical_category):
-        """SRS 3.4.2.7: በ PoD ላይ ሪፖርት ማድረግ መቻልን ማረጋገጫ"""
         from campaigns.models import Campaign
         campaign = Campaign.objects.create(
             user=test_user, ngo=test_ngo, category=medical_category,
@@ -139,8 +137,6 @@ class TestPublicAndComplianceAPI:
         )
 
         self.client.force_authenticate(user=test_user)
-        # በ urls.py መሰረት basename='compliance' ስለሆነ 
-        # report_pod ደግሞ url_path='report-pod' አለው
         url = reverse('compliance-report-pod')
         
         data = {
@@ -153,16 +149,13 @@ class TestPublicAndComplianceAPI:
         assert response.status_code == status.HTTP_201_CREATED
 
     def test_auto_investigation_trigger(self, test_user, test_ngo, medical_category):
-        """የሪፖርት ብዛት 5 ሲሞላ ራስ-ሰር ምርመራ መጀመሩን ማረጋገጫ"""
         from campaigns.models import Campaign
         
-        # 1. መጀመሪያ ካምፔይን እና ፖድ መፍጠር (ይህ ዳታ ለቴስቱ ያስፈልጋል)
         campaign = Campaign.objects.create(
             user=test_user, ngo=test_ngo, category=medical_category,
             title="Investigation Campaign", goal_amount=500, status='COMPLETED',
             end_date="2026-12-31T00:00:00Z"
         )
-        # ሪፖርቱ 4 የነበረ PoD (5ኛው ሲጨመር እንዲቀሰቀስ)
         pod = ProofOfDelivery.objects.create(
             campaign=campaign, ngo=test_ngo, report_count=4 
         )
@@ -170,7 +163,6 @@ class TestPublicAndComplianceAPI:
         self.client.force_authenticate(user=test_user)
         url = reverse('compliance-report-pod')
         
-        # 2. 'reason' ፊልድ ከ 10 ቁምፊ በላይ መሆኑን አረጋግጥ
         long_reason = "This evidence looks suspicious and needs investigation." 
         
         response = self.client.post(url, {
@@ -179,10 +171,7 @@ class TestPublicAndComplianceAPI:
             "description": "Additional details here"
         })
         
-        # 3. ሪፖርቱ በስኬት መፈጠሩን ቼክ አድርግ (201 Created)
         assert response.status_code == status.HTTP_201_CREATED
-        
-        # 4. ዳታቤዙን አድስና ውጤቱን አረጋግጥ
         pod.refresh_from_db()
         assert pod.report_count == 5
         assert pod.is_under_investigation is True

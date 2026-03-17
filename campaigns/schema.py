@@ -1,32 +1,30 @@
 from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiParameter, OpenApiTypes
-
 from .serializers import (
-    CampaignCreateSerializer, CampaignDetailSerializer, 
-    ProofOfDeliverySerializer, CampaignCategorySerializer, PodReportSerializer
+    CampaignDetailSerializer, 
+    PodReportSerializer
 )
 
+# --- Campaign ViewSet Schema ---
 campaign_viewset_schema = extend_schema_view(
     list=extend_schema(
-        summary="የካምፔይኖች ዝርዝር (Feed)",
-        description="እንደ ተጠቃሚው ሚና (Role) የተጣራ ዝርዝር ያሳያል። ሪቪውየሮች የራሳቸውን NGO ብቻ፣ ተራ ተጠቃሚዎች LIVE የሆኑትን ብቻ ያያሉ።",
+        summary="List Campaigns (Feed)",
+        description="Returns a filtered list of campaigns based on user role. "
+                    "Reviewers see their NGO's campaigns; public users see only LIVE campaigns.",
         parameters=[
-            OpenApiParameter("status", type=str, description="LIVE, PENDING, COMPLETED..."),
-            OpenApiParameter("category", type=int, description="የካቴጎሪ ID"),
-            OpenApiParameter("search", type=str, description="በርዕስ ወይም በመግለጫ መፈለጊያ"),
+            OpenApiParameter("status", type=str, description="Filter by status (LIVE, PENDING, etc.)"),
+            OpenApiParameter("category", type=int, description="Filter by Category ID"),
+            OpenApiParameter("search", type=str, description="Search by title or description"),
         ]
     ),
     retrieve=extend_schema(
-        summary="የአንድ ካምፔይን ዝርዝር መረጃ",
-        description="የካምፔይኑን ሙሉ ዳታ፣ የተጫኑ ማስረጃዎችን እና (ለሪቪውየር ከሆነ) የOCR ውጤቶችን ያሳያል።",
+        summary="Campaign Detailed View",
+        description="Provides full campaign data, uploaded evidence, and OCR results (accessible to reviewers).",
         responses={200: CampaignDetailSerializer}
     ),
     create=extend_schema(
-        summary="አዲስ ካምፔይን መመዝገቢያ (Multipart)",
-        description="""
-        **ማሳሰቢያ:** ዳታው `multipart/form-data` መሆን አለበት።
-        - `evidences_files`: የፋይሎች ዝርዝር
-        - `evidences_requirements`: የRequirement IDs ዝርዝር
-        """,
+        summary="Register New Campaign (Multipart)",
+        description="Submit a new campaign request with supporting documents. "
+                    "Must be sent as `multipart/form-data`.",
         request={
             'multipart/form-data': {
                 'type': 'object',
@@ -37,8 +35,16 @@ campaign_viewset_schema = extend_schema_view(
                     'description': {'type': 'string'},
                     'goal_amount': {'type': 'number'},
                     'end_date': {'type': 'string', 'format': 'date-time'},
-                    'evidences_files': {'type': 'array', 'items': {'type': 'string', 'format': 'binary'}},
-                    'evidences_requirements': {'type': 'array', 'items': {'type': 'integer'}}
+                    'evidences_files': {
+                        'type': 'array', 
+                        'items': {'type': 'string', 'format': 'binary'},
+                        'description': 'List of evidence files (PDF/Images)'
+                    },
+                    'evidences_requirements': {
+                        'type': 'array', 
+                        'items': {'type': 'integer'},
+                        'description': 'Matching Requirement IDs for each file'
+                    }
                 },
                 'required': ['category', 'ngo', 'title', 'goal_amount', 'end_date']
             }
@@ -46,26 +52,26 @@ campaign_viewset_schema = extend_schema_view(
         responses={201: OpenApiTypes.OBJECT}
     ),
     claim=extend_schema(
-        summary="ካምፔይን ለግምገማ መያዝ (Claim)",
-        description="ሪቪውየሩ ካምፔይኑን ለራሱ ይመድባል።",
+        summary="Claim Campaign for Review",
+        description="Allows a staff member to assign a campaign to themselves for auditing.",
         request=None,
         responses={200: OpenApiTypes.OBJECT}
     ),
     approve=extend_schema(
-        summary="ካምፔይን ማጽደቅ (Approve)",
-        description="ሪቪውየሩ ካምፔይኑን ወደ 'LIVE' ይቀይረዋል።",
+        summary="Approve Campaign",
+        description="Changes campaign status to 'LIVE' after successful audit.",
         request=None,
         responses={200: OpenApiTypes.OBJECT}
     ),
     reject=extend_schema(
-        summary="ካምፔይን ውድቅ ማድረግ (Reject)",
-        description="ሪቪውየሩ ምክንያቱን በመጥቀስ ካምፔይኑን ውድቅ ያደርጋል።",
+        summary="Reject Campaign",
+        description="Declines the campaign request with a mandatory reason for the user.",
         request={'application/json': {'type': 'object', 'properties': {'reason': {'type': 'string'}}}},
         responses={200: OpenApiTypes.OBJECT}
     ),
     upload_pod=extend_schema(
-        summary="የክፍያ ማረጋገጫ መጫኛ (PoD)",
-        description="አካውንታንቱ የክፍያ ማስረጃ ፋይል (Receipt) የሚጭንበት።",
+        summary="Upload Proof of Delivery (PoD)",
+        description="Used by NGO accountants to upload public proof of fund disbursement.",
         request={
             'multipart/form-data': {
                 'type': 'object',
@@ -78,38 +84,33 @@ campaign_viewset_schema = extend_schema_view(
     ),
 )
 
-from .serializers import CampaignCategorySerializer, PodReportSerializer
-
-# CategoryViewSet Schema
+# --- Category ViewSet Schema ---
 category_viewset_schema = extend_schema_view(
     list=extend_schema(
-        summary="የዘርፎች (Sectors) ዝርዝር",
-        description="በሲስተሙ ያሉ ንቁ የሆኑ የካምፔይን ዘርፎችን እና ለእያንዳንዳቸው የሚያስፈልጉ ሰነዶችን (Requirements) ያሳያል።",
+        summary="List Campaign Categories",
+        description="Returns all active sectors and their document requirements.",
         parameters=[
-            OpenApiParameter("search", type=str, description="በዘርፍ ስም ወይም መግለጫ መፈለጊያ"),
+            OpenApiParameter("search", type=str, description="Search by category name"),
         ]
     ),
     retrieve=extend_schema(
-        summary="የአንድ ዘርፍ ዝርዝር መረጃ",
-        description="አንድን ዘርፍ በID ለይቶ ዝርዝር መረጃውን እና የግዴታ ሰነዶቹን ለማየት።"
+        summary="Get Category Details",
+        description="Detailed information about a specific sector and its mandatory documents."
     ),
 )
 
-# ComplianceViewSet Schema
+# --- Compliance ViewSet Schema ---
 compliance_viewset_schema = extend_schema_view(
     report_pod=extend_schema(
-        summary="በማስረጃ (PoD) ላይ ቅሬታ ማቅረቢያ",
-        description="""
-        ተጠቃሚዎች በ NGO ማስረጃ ላይ ጥርጣሬ ካላቸው ሪፖርት ያደርጋሉ።
-        - ሪፖርት ለማድረግ Log-in ማድረግ ያስፈልጋል።
-        - የሪፖርት ብዛት 5 ሲሞላ ማስረጃው በራስ-ሰር 'Under Investigation' ይሆናል።
-        """,
+        summary="Report Suspicious PoD",
+        description="Allows authenticated users to flag suspicious Proofs of Delivery. "
+                    "Reaching the threshold triggers an automatic investigation status.",
         request=PodReportSerializer,
         responses={201: OpenApiTypes.OBJECT}
     ),
     check_investigation_status=extend_schema(
-        summary="የምርመራ ሁኔታ መከታተያ",
-        description="አንድ ማስረጃ (PoD) በምርመራ ላይ መሆኑን እና የተጠቆመበትን ብዛት ለማየት።",
+        summary="Check Investigation Status",
+        description="View how many flags a PoD has received and its current investigation status.",
         responses={200: OpenApiTypes.OBJECT}
     ),
 )

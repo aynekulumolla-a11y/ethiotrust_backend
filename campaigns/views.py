@@ -3,92 +3,88 @@ from rest_framework import viewsets, status, permissions, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
-# Exceptions & Services
-from core.exceptions import ComplianceError, IdentityError, PermissionDeniedError
-from .models import Campaign, CampaignCategory, ProofOfDelivery, PodReport,CategoryRequirement
-from .serializers import CampaignCreateSerializer, ProofOfDeliverySerializer,PodReportSerializer, CampaignCategorySerializer, CampaignDetailSerializer
-from .services import CampaignLifecycleService, CampaignApprovalService
+from django.db.models import Q
+
+# Core & Services
+from core.exceptions import ComplianceError, PermissionDeniedError
 from core import constants as C
-from .schema import campaign_viewset_schema,compliance_viewset_schema,category_viewset_schema
-# Permissions (ከሁለቱም ሞጁል የተውጣጡ)
+from .models import Campaign, CampaignCategory, CategoryRequirement, ProofOfDelivery
+from .serializers import (
+    CampaignCreateSerializer, ProofOfDeliverySerializer,
+    CampaignCategorySerializer, CampaignDetailSerializer, PodReportSerializer
+)
+from .services import CampaignLifecycleService, CampaignApprovalService
+from .schema import campaign_viewset_schema, category_viewset_schema, compliance_viewset_schema
+
+# Identity & Campaign Permissions
 from identity.permissions import (
     IsLevel2Verified, IsComplianceActive, IsMFAEnforced, 
-    CanReviewCampaign, IsAccountantOnly, IsIdentityClean,IsTenantMember
-    
+    CanReviewCampaign, IsAccountantOnly, IsIdentityClean, IsTenantMember
 )
-from .permissions import IsCampaignOwner, IsAssociatedNGO
+from .permissions import IsCampaignOwner
 
 logger = logging.getLogger(__name__)
 
 @campaign_viewset_schema
 class CampaignViewSet(viewsets.ModelViewSet):
     """
-    SRS 3.3 & 3.4: Campaign Lifecycle ViewSet.
-    ካምፔይን መፍጠርን፣ ግምገማን (Review) እና የክፍያ ማረጋገጫን (PoD) በአንድ ላይ ይይዛል።
+    SRS 3.3 & 3.4: Orchestrates the Campaign Lifecycle.
+    Includes initiation, multi-stage approval (Review), and Proof of Delivery (PoD) workflows.
     """
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status', 'category', 'ngo']
     search_fields = ['title', 'description']
     ordering_fields = ['created_at', 'goal_amount']
+
     def get_queryset(self):
+        """
+        Implements Dynamic Query Filtering based on User Roles and Ownership.
+        Optimized with select_related to prevent N+1 query overhead.
+        """
         user = self.request.user
-        # Optimization: ሁሉንም አስፈላጊ ግንኙነቶች አንድ ላይ ማምጣት (N+1 query ለመከላከል)
         queryset = Campaign.objects.all().select_related('user', 'ngo', 'category')
 
-        # 1. ዩዘሩ Login ካላደረገ (Anonymous): 'LIVE' የሆኑትን ብቻ ያያል
+        # 1. Anonymous Users: Can only browse 'LIVE' public campaigns
         if not user.is_authenticated:
             return queryset.filter(status=C.CAMPAIGN_STATUS['LIVE'])
 
-        # 2. የ NGO ሪቪውየር (Reviewer) ከሆነ፡
-        # - የራሱ NGO የሆኑትን ብቻ
-        # - ኦሲአር (OCR) ያለፉትን (OCR_VERIFIED) ወይም ጥርጣሬ ያለባቸውን (PENDING_MANUAL)
+        # 2. NGO Reviewers: Access to assigned NGO campaigns in verification stages
         if hasattr(user, 'role') and user.role == C.ROLES['REVIEWER']:
             return queryset.filter(
                 ngo=user.ngo, 
                 status__in=[C.CAMPAIGN_STATUS['OCR_VERIFIED'], C.CAMPAIGN_STATUS['PENDING_MANUAL']]
-            ).order_index('-created_at')
+            ).order_by('-created_at')
 
-        # 3. የ NGO አካውንታንት (Accountant) ከሆነ፡
-        # - የራሱ NGO የሆኑትን ብቻ
-        # - የተጠናቀቁ (COMPLETED) ወይም ክፍያ የተፈጸመላቸውን (POD_SUBMITTED)
+        # 3. NGO Accountants: Access to completed/active campaigns for financial oversight
         if hasattr(user, 'role') and user.role == C.ROLES['ACCOUNTANT']:
             return queryset.filter(
                 ngo=user.ngo, 
                 status__in=[C.CAMPAIGN_STATUS['COMPLETED'], C.CAMPAIGN_STATUS['LIVE']]
             )
 
-        # 4. ተራ ዩዘር (Owner/Donor) ከሆነ፡
-        # - የራሱን ካምፔይኖች (ሁኔታቸው ምንም ይሁን ምን)
-        # - ሌሎችን 'LIVE' የሆኑትን ብቻ
-        from django.db.models import Q
+        # 4. Standard Users (Donors/Owners): See their own drafts + all public 'LIVE' campaigns
         return queryset.filter(
             Q(user=user) | Q(status=C.CAMPAIGN_STATUS['LIVE'])
         ).distinct().order_by('-created_at')
 
     def get_serializer_class(self):
         """
-        እንደ ተግባሩ (Action) ተገቢውን ሴሪያላይዘር መምረጥ።
+        Determines the appropriate serializer based on the current action.
+        Ensures auditors receive high-fidelity data (OCR results) while public users see summaries.
         """
-        # 1. አንድን ካምፔይን በዝርዝር ለማየት (Retrieve)
-        # ሪቪውየሩ የ OCR ውጤቶችን (Score, Fraud flags) እንዲያይ ይረዳዋል
         if self.action == 'retrieve':
             return CampaignDetailSerializer
-            
-        # 2. PoD ለመጫን (Accountant ብቻ)
         if self.action == 'upload_pod':
             return ProofOfDeliverySerializer
-            
-        # 3. አዲስ ለመፍጠር (Create)
-        if self.action == 'create':
+        if self.action in ['create', 'list']:
             return CampaignCreateSerializer
-            
-        # 4. ለዝርዝር (List) እይታ
         return CampaignCreateSerializer
+
     def get_permissions(self):
         """
-        እንደየ ተግባሩ (Action) የደህንነት እና የፐርሚሽን ህጎችን መገደብ።
+        Enforces contextual security guards (MFA, Identity Verification, and Compliance checks).
         """
-        # 1. ካምፔይን ለመፍጠር (Create)
+        # Creation Guards: Verification & Compliance status required
         if self.action == 'create':
             return [
                 permissions.IsAuthenticated(), 
@@ -97,22 +93,17 @@ class CampaignViewSet(viewsets.ModelViewSet):
                 IsComplianceActive()
             ]
 
-        # 2. ለግምገማ ስራዎች (Claim, Approve, Reject) + ዝርዝር ለማየት (Retrieve)
-        # ሪቪውየሩ አንድን ካምፔይን ሲከፍት (Retrieve) የራሱ NGO መሆኑን ቼክ ማድረግ አለብን
+        # Audit & Review Guards: MFA and Tenant membership enforced for staff
         if self.action in ['claim', 'approve', 'reject', 'retrieve']:
-            # ዩዘሩ ተራ ዩዘር (Anonymous) ከሆነ retrieve እንዲያደርግ AllowAny እንፈቅዳለን
-            # ነገር ግን NGO Staff ከሆነ IsAssociatedNGO ይገደብበታል
             if self.request.user.is_authenticated and hasattr(self.request.user, 'role'):
                 if self.request.user.role in [C.ROLES['REVIEWER'], C.ROLES['ACCOUNTANT']]:
-                    return [permissions.IsAuthenticated(), IsMFAEnforced(),IsTenantMember()]
+                    return [permissions.IsAuthenticated(), IsMFAEnforced(), IsTenantMember()]
             
-            # ለተራ ተመልካች (Donor)
             if self.action == 'retrieve':
                 return [permissions.AllowAny()]
-                
             return [permissions.IsAuthenticated(), CanReviewCampaign()]
 
-        # 3. ለ PoD መጫን (Accountant ስራ)
+        # Financial Oversight: Restricted to Accountants
         if self.action == 'upload_pod':
             return [
                 permissions.IsAuthenticated(), 
@@ -121,31 +112,34 @@ class CampaignViewSet(viewsets.ModelViewSet):
                 IsTenantMember()
             ]
 
-        # 4. ለማሻሻል ወይም ለመሰረዝ (Update/Delete)
+        # Ownership Guards for destructive actions
         if self.action in ['update', 'partial_update', 'destroy']:
             return [permissions.IsAuthenticated(), IsCampaignOwner()]
 
-        # 5. ለማየት (List)
         return [permissions.AllowAny()]
     
+    
     def create(self, request, *args, **kwargs):
-        """UC-01: አዲስ ካምፔይን መፍጠር (ከነማስረጃው)"""
-        # 1. መሰረታዊ ዳታውን አረጋግጥ
+        """
+        UC-01: Create New Campaign with Evidences.
+        Handles multipart/form-data with strict validation of files against requirements.
+        """
+        # 1. Validate basic campaign metadata
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         
-        # 2. ፋይሎችን እና Requirement IDዎችን ሰብስብ
+        # 2. Extract files and requirement IDs from multipart data
         files = request.FILES.getlist('evidences_files[]') or request.FILES.getlist('evidences_files')
         req_ids = request.data.getlist('evidences_requirements[]') or request.data.getlist('evidences_requirements')
         
-        # ሀ. የብዛት ንጽጽር (Strict Check)
+        # A. Integrity Check: Ensure every file has a matching requirement ID
         if len(files) != len(req_ids):
             return Response(
-                {"error": f"የፋይሎች ብዛት ({len(files)}) እና የሰነድ መለያዎች ብዛት ({len(req_ids)}) እኩል መሆን አለበት።"},
+                {"error": f"Mismatch: Received {len(files)} files and {len(req_ids)} requirement IDs."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # 3. Validation: ካቴጎሪውን እና መስፈርቶቹን መለየት
+        # 3. Contextual Validation: Category-specific requirements
         category = serializer.validated_data.get('category')
         valid_req_ids_for_cat = category.requirements.values_list('id', flat=True)
         mandatory_docs = category.requirements.filter(is_mandatory=True)
@@ -153,25 +147,25 @@ class CampaignViewSet(viewsets.ModelViewSet):
         try:
             submitted_req_ids = [int(i) for i in req_ids]
         except ValueError:
-            return Response({"error": "Requirement IDs must be numbers"}, status=400)
+            return Response({"error": "Requirement IDs must be integers."}, status=status.HTTP_400_BAD_REQUEST)
         
-        # ለ. የመጡት IDs የዚህ ካቴጎሪ መሆናቸውን ማረጋገጥ
+        # B. Scope Check: Ensure all IDs belong to the selected category
         for s_id in submitted_req_ids:
             if s_id not in valid_req_ids_for_cat:
                 return Response(
-                    {"error": f"ID {s_id} ለተመረጠው የካምፔይን ዘርፍ ትክክለኛ መስፈርት አይደለም።"},
-                    status=400
+                    {"error": f"ID {s_id} is not a valid requirement for the '{category.name}' category."},
+                    status=status.HTTP_400_BAD_REQUEST
                 )
 
-        # ሐ. የግዴታ ሰነድ መላኩን ማረጋገጥ
+        # C. Mandatory Check: Ensure all 'Mandatory' requirements are satisfied
         for m_req in mandatory_docs:
             if m_req.id not in submitted_req_ids:
                 return Response(
-                    {"detail": f"የግዴታ ሰነድ ጎድሏል፦ {m_req.document_name}"},
+                    {"detail": f"Missing mandatory document: {m_req.document_name}"},
                     status=status.HTTP_422_UNPROCESSABLE_ENTITY
                 )
 
-        # 4. ዳታውን ለ Service Layer አዘጋጅ
+        # 4. Data Preparation for Service Layer
         evidences_data = []
         for i in range(len(files)):
             evidences_data.append({
@@ -179,7 +173,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
                 'file': files[i]
             })
 
-        # 5. ወደ Service Layer አስተላልፍ
+        # 5. Hand-off to Service Layer for Atomic Creation
         try:
             campaign = CampaignLifecycleService.initiate_campaign(
                 user=request.user,
@@ -189,7 +183,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
             
             return Response(
                 {
-                    "message": "ካምፔይኑ በተሳካ ሁኔታ ተፈጥሮ ለሪቪው ቀርቧል።", 
+                    "message": "Campaign initiated successfully and sent for review.", 
                     "id": campaign.id,
                     "ocr_status": "Processing Started"
                 },
@@ -197,30 +191,30 @@ class CampaignViewSet(viewsets.ModelViewSet):
             )
         except Exception as e:
             logger.error(f"Campaign creation error: {str(e)}")
-            return Response({"error": "ካምፔይኑን መፍጠር አልተቻለም። እባክዎ ደግመው ይሞክሩ።"}, status=400)
-    # --- 2. NGO Staff: Claim Campaign ---
+            return Response({"error": "Failed to create campaign. Please try again later."}, status=status.HTTP_400_BAD_REQUEST)
+
+    # --- Reviewer Actions ---
+
     @action(detail=True, methods=['post'], url_path='claim')
     def claim(self, request, pk=None):
-        """ሪቪውየሩ ካምፔይኑን 'የኔ ነው' ብሎ የሚይዝበት"""
+        """Allows a reviewer to assign a pending campaign to themselves."""
         try:
             campaign = CampaignApprovalService.claim_campaign(pk, request.user)
             return Response({
-                "message": "ካምፔይኑን ለመገምገም ተረክበዋል።",
+                "message": "Campaign successfully claimed for review.",
                 "status": campaign.status,
                 "assigned_to": campaign.assigned_to.email
             }, status=status.HTTP_200_OK)
         except ComplianceError as e:
-            # የራሳችንን Exception Handler ካለን በቀጥታ raise ማድረግ ይቻላል
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-    # --- 3. NGO Staff: Approve/Reject ---
     @action(detail=True, methods=['post'], url_path='approve')
     def approve(self, request, pk=None):
-        """ካምፔይኑን ወደ LIVE መቀየር"""
+        """Finalizes the review and sets the campaign to 'LIVE' status."""
         try:
             campaign = CampaignApprovalService.approve_campaign(pk, request.user)
             return Response({
-                "message": "ካምፔይኑ ጸድቋል፣ አሁን ልገሳ መቀበል ይችላል።",
+                "message": "Campaign approved and is now LIVE.",
                 "status": campaign.status,
                 "approved_at": campaign.approved_at
             }, status=status.HTTP_200_OK)
@@ -229,76 +223,70 @@ class CampaignViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='reject')
     def reject(self, request, pk=None):
-        """ካምፔይኑን ውድቅ ማድረግ"""
+        """Rejects the campaign with a mandatory reason."""
         reason = request.data.get('reason')
         if not reason:
-            return Response({"error": "ውድቅ የተደረገበት ምክንያት መገለጽ አለበት።"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "A rejection reason must be provided."}, status=status.HTTP_400_BAD_REQUEST)
         
         try:
             campaign = CampaignApprovalService.reject_campaign(pk, request.user, reason)
             return Response({
-                "message": "ካምፔይኑ ውድቅ ተደርጓል።",
+                "message": "Campaign has been rejected.",
                 "status": campaign.status,
                 "rejection_reason": campaign.rejection_reason
             }, status=status.HTTP_200_OK)
         except PermissionDeniedError as e:
             return Response({"error": str(e)}, status=status.HTTP_403_FORBIDDEN)
 
-    # --- 4. NGO Accountant: Upload PoD ---
+    # --- Accountant Actions ---
+
     @action(detail=True, methods=['post'], url_path='upload-pod')
     def upload_pod(self, request, pk=None):
-        """ካምፔይኑ ሲጠናቀቅ ደረሰኝ መጫኛ"""
-        # get_object() ራሱ IsAssociatedNGO-ን ቼክ ያደርጋል
+        """Allows accountants to upload disbursement receipts (PoD)."""
         campaign = self.get_object() 
         pod_file = request.FILES.get('file')
         
         if not pod_file:
-            return Response({"error": "የማስረጃ ፋይሉ አልተያያዘም።"}, status=400)
+            return Response({"error": "Proof of Delivery file is missing."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             CampaignLifecycleService.handle_pod_upload(campaign, request.user, pod_file)
-            return Response({"message": "የክፍያ ማረጋገጫው በተሳካ ሁኔታ ተጭኗል። ድርጅቱ ከእግድ ነጻ ሆኗል።"})
+            return Response({"message": "PoD uploaded successfully. NGO compliance status updated."})
         except (PermissionDeniedError, ComplianceError) as e:
             raise e
-
 @category_viewset_schema
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     SRS 3.1.2: Category & Requirements Discovery.
-    ይህ ክፍል ተጠቃሚዎች ያሉትን ዘርፎች (Sectors) እና የግዴታ ሰነዶችን 
-    ለይተው እንዲያውቁ ይረዳል።
+    Provides a public catalog of campaign sectors and their respective 
+    mandatory documentation requirements.
     """
-    
-    # Optimization: prefetch_related የዳታቤዝ 'Round-trip' ይቀንሳል
+    # Optimization: prefetch_related reduces DB round-trips for nested requirements
     queryset = CampaignCategory.objects.filter(is_active=True).prefetch_related('requirements')
     serializer_class = CampaignCategorySerializer
     
-    # Filtering & Search: ተጠቃሚዎች በቀላሉ ዘርፎችን እንዲያገኙ
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['name', 'description']
-    ordering = ['name'] # በፊደል ተራ እንዲቀመጡ
+    ordering = ['name'] # Alphabetical ordering for better UX
 
     def get_permissions(self):
-        """
-        መረጃውን ለማንኛውም ተጠቃሚ (Guest, Donor, Campaigner) ክፍት እናደርጋለን።
-        """
+        """Publicly accessible to Guests, Donors, and Potential Campaigners."""
         return [permissions.AllowAny()]
-    # ማሳሰቢያ፡ ReadOnlyModelViewSet በመሆኑ Create/Update/Delete አይፈቅድም።
 
 @compliance_viewset_schema
 class ComplianceViewSet(viewsets.GenericViewSet):
     """
     SRS 3.4.2.7: PoD Public Auditing & Reporting.
-    ተጠቃሚዎች በ NGO ማስረጃዎች (PoD) ላይ ጥርጣሬ ካላቸው ሪፖርት የሚያደርጉበት ማዕከል።
-    ይህ የሲስተሙን ተጠያቂነት (Accountability) የሚያረጋግጥ ወሳኝ ክፍል ነው።
+    The community oversight hub where users can flag suspicious Proof of Delivery (PoD).
+    This ensures decentralised accountability within the EthioTrust ecosystem.
     """
     serializer_class = PodReportSerializer
     queryset = ProofOfDelivery.objects.all()
 
     def get_permissions(self):
         """
-        ሪፖርት ለማድረግ ተጠቃሚው የግድ መግባት (Authenticated መሆን) አለበት።
-        ምርመራ ለመፈተሽ ግን ለማንኛውም ሰው ክፍት ነው።
+        Reporting requires authentication to prevent spam. 
+        Checking status remains public for transparency.
         """
         if self.action == 'report_pod':
             return [permissions.IsAuthenticated()]
@@ -307,39 +295,43 @@ class ComplianceViewSet(viewsets.GenericViewSet):
     @action(detail=False, methods=['post'], url_path='report-pod')
     def report_pod(self, request):
         """
-        በ NGO ማስረጃ (Proof of Delivery) ላይ ቅሬታ ማቅረቢያ።
+        Submits a community report against a specific NGO's Proof of Delivery.
+        Triggers automatic investigation if the report threshold (e.g., 5) is met.
         """
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         
         try:
-            # ሪፖርቱን መመዝገብ (Serializer ውስጥ ያለውን create() ይጠራዋል)
+            # Save the report (automatically associates the current user in Serializer)
             report = serializer.save()
             
-            # ራስ-ሰር ምርመራ ማስጀመር (Automated Investigation Trigger)
-            # የሪፖርት ብዛት ከ 5 በላይ ከሆነ ማስረጃው ለጊዜው ታግዶ ምርመራ ይጀመርበታል
+            # Automated Investigation Trigger
             pod = report.pod
+            # Threshold: 5 unique reports trigger an investigation flag
             if pod.report_count >= 5 and not pod.is_under_investigation:
                 pod.is_under_investigation = True
                 pod.save(update_fields=['is_under_investigation'])
-                logger.warning(f"SECURITY ALERT: PoD {pod.id} is now UNDER INVESTIGATION due to multiple user reports.")
+                
+                logger.warning(
+                    f"SECURITY ALERT: PoD {pod.id} moved to UNDER INVESTIGATION "
+                    f"due to reaching report threshold ({pod.report_count})."
+                )
 
             return Response({
                 "status": "success",
-                "message": "ሪፖርትዎ ደርሶናል። ጥቆማውን በቅርብ እንመረምራለን።",
+                "message": "Report received. Our compliance team will investigate this evidence shortly.",
                 "report_id": report.id
             }, status=status.HTTP_201_CREATED)
 
         except ComplianceError as e:
-            # core.exceptions ራሱ ትክክለኛውን status_code እና message ይይዛል
             raise e
 
     @action(detail=True, methods=['get'], url_path='investigation-status')
     def check_investigation_status(self, request, pk=None):
         """
-        አንድ PoD በምርመራ ላይ መሆን አለመሆኑን ለህዝብ ግልጽ ማድረጊያ።
+        Public endpoint to verify if a PoD is currently under investigation.
         """
-        pod = self.get_object() # 404 በራሱ ይይዛል
+        pod = self.get_object() 
         return Response({
             "pod_id": pod.id,
             "campaign_title": pod.campaign.title,
