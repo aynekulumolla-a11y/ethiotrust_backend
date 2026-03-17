@@ -10,6 +10,7 @@ from django.contrib.auth import authenticate
 from django.contrib.auth import update_session_auth_hash
 from rest_framework_simplejwt.tokens import RefreshToken
 from .utils import log_identity_audit
+from drf_spectacular.utils import extend_schema_view
 
 # Logger Configuration
 logger = logging.getLogger(__name__)
