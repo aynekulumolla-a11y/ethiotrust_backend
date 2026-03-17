@@ -10,102 +10,96 @@ from django.contrib.auth import authenticate
 from django.contrib.auth import update_session_auth_hash
 from rest_framework_simplejwt.tokens import RefreshToken
 from .utils import log_identity_audit
-from drf_spectacular.utils import extend_schema_view
 
-# Logger Configuration
+# Logging ዝግጅት
 logger = logging.getLogger(__name__)
 
-# Core Custom Exceptions
+# ያንተ Custom Exceptions
 from core.exceptions import (
-    IdentityError, ServiceUnavailableError
+    IdentityError, ServiceUnavailableError, 
+    PermissionDeniedError, ComplianceError
 )
 
-# Identity Serializers
+# Serializers
 from .serializers import (
     UserSerializer, FaydaVerificationSerializer, 
     NGOStaffSerializer, UserPermissionSerializer, 
     NGOSerializer, UserBlacklistSerializer
 )
 
-# Identity Services
+# Services
 from .services import (
     IdentityVerificationService, ProfileService, 
-    SocialAuthService, StaffService, 
-     ComplianceService, ReputationService
+    SocialAuthService, StaffService, PermissionService, 
+    NGOService, ComplianceService, ReputationService, 
+    GovernanceService
 )
-   
 
-# Models and Permissions
+# Permissions & Models (ቀድሞ የጻፍካቸው)
 from .models import (
-    NGOStaff, NGO, User, 
-    NGOBlacklist
+    NGOStaff, UserPermission, NGO, User, 
+    NGOBlacklist, GlobalFaydaBlacklist
 )
 from .permissions import (
     IsIdentityClean, IsMFAEnforced, IsTenantMember, 
     IsNGOAdminOnly, FaydaCircuitBreaker
 )
-
 class AuthViewSet(viewsets.GenericViewSet):
     """
     IAM Module: Comprehensive Authentication & Identity ViewSet.
-    Standardized for OpenAPI 3.0 (Swagger) compatibility.
+    ከ IdentityVerificationService እና SocialAuthService ጋር ፍጹም የተጣጣመ።
     """
-    # Base serializer for general schema discovery
-    serializer_class = UserSerializer 
-
-    def get_serializer_class(self):
-        """
-        Dynamically returns the appropriate serializer based on the action.
-        This is critical for Swagger UI to render the correct input forms.
-        """
-        if self.action == 'upgrade_to_fayda':
-            return FaydaVerificationSerializer
-        if self.action in ['register', 'manage_profile']:
-            return UserSerializer
-        # Add other mappings as needed (e.g., login, verify_email)
-        return super().get_serializer_class()
+    serializer_class = UserSerializer
 
     def get_permissions(self):
-        """
-        Handles public access for auth and enforced checks for profile management.
-        """
+        # 1. ያለ Token (ያለ መግቢያ) እንዲሰሩ የሚፈቀድላቸው ተግባራት
+        # 'login' እና 'verify_mfa' የግድ እዚህ መካተት አለባቸው!
         allow_any_actions = [
-            'register', 'social_auth', 'verify_email_otp', 'resend_otp',
-            'forgot_password', 'reset_password', 'login', 'verify_mfa'   
+            'register', 
+            'social_auth', 
+            'verify_email_otp', 
+            'resend_otp',
+            'forgot_password', 
+            'reset_password',
+            'login',      # <--- ይሄ ነው Loginን የሚያስገባው
+            'verify_mfa'   # <--- ይሄ ነው MFA ማረጋገጫን የሚያስገባው
         ]
         
         if self.action in allow_any_actions:
             return [permissions.AllowAny()]
         
+        # 2. ለፋይዳ ማረጋገጫ ብቻ Circuit Breaker
         if self.action == 'upgrade_to_fayda':
             return [permissions.IsAuthenticated(), FaydaCircuitBreaker()]
             
+        # 3. ለሌሎች (እንደ toggle-mfa, manage_profile ላሉ) Token የግድ ነው
         return [permissions.IsAuthenticated(), IsIdentityClean()]
 
     # --- 1. Registration & Verification ---
     
+    
     @REGISTER_SCHEMA
     @action(detail=False, methods=['post'])
     def register(self, request):
-        """
-        Creates a pending user account and triggers OTP dispatch via IdentityVerificationService.
-        """
+        """1. Register (Local) - መጀመሪያ አካውንት ይፈጥራል፣ ግን Token አይሰጥም"""
         serializer = self.get_serializer(data=request.data)
         
         if serializer.is_valid():
-            # Logic: Creates user with is_active=False
+            # IdentityVerificationService.register_local_userን ይጠራል
+            # ተጠቃሚው is_active=False ሆኖ ይፈጠራል፣ ኮድም ወደ ኢሜሉ ይላካል
             user = serializer.save() 
             
+            # --- ለውጡ እዚህ ጋር ነው ---
+            # ገና ስላልተረጋገጠ 'tokens' አንልክም
             return Response({
                 "status": "pending_verification",
-                "message": "Please enter the 6-digit code sent to your email.",
+                "message": "እባክዎ ወደ ኢሜልዎ የተላከውን ባለ 6 አሃዝ ኮድ ያስገቡ።",
                 "user": {
                     "user_id": user.user_id,
                     "email": user.email,
                     "phone_number": user.phone_number
                 },
-                # Corrected full path for API clarity
-                "next_step": "/api/v1/identity/auth/verify-email/"
+                "next_step": "/api/v1/auth/verify-email/"
             }, status=status.HTTP_201_CREATED)
             
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -113,25 +107,21 @@ class AuthViewSet(viewsets.GenericViewSet):
     @VERIFY_EMAIL_SCHEMA
     @action(detail=False, methods=['post'], url_path='verify-email')
     def verify_email_otp(self, request):
-        """
-        Validates the email OTP and activates the user account.
-        Issues JWT tokens upon successful verification.
-        """
         email = request.data.get('email')
         otp = request.data.get('otp')
         
         if IdentityVerificationService.verify_and_consume_otp(email, otp):
             user = User.objects.filter(email=email).first()
             if not user:
-                return Response({"status": "error", "error": "User not found."}, status=404)
+                return Response({"status": "error", "error": "ተጠቃሚው አልተገኘም።"}, status=404)
 
-            # --- Security Check ---
-            # Prevent account activation if the identity is banned
+            # --- አዲሱ የደህንነት ፍተሻ ---
             if user.is_banned:
                 return Response({
                     "status": "error", 
-                    "error": "This account is banned due to policy violations and cannot be activated."
+                    "error": "ይህ አካውንት በህግ ጥሰት ምክንያት የታገደ ስለሆነ ማግበር አይቻልም።"
                 }, status=status.HTTP_403_FORBIDDEN)
+            # ------------------------
 
             user.is_active = True
             user.save(update_fields=['is_active'])
@@ -139,7 +129,7 @@ class AuthViewSet(viewsets.GenericViewSet):
             refresh = RefreshToken.for_user(user)
             return Response({
                 "status": "success",
-                "message": "Email verified successfully.",
+                "message": "ኢሜልዎ ተረጋግጧል።",
                 "user": UserSerializer(user).data,
                 "tokens": {
                     "refresh": str(refresh),
@@ -147,51 +137,48 @@ class AuthViewSet(viewsets.GenericViewSet):
                 }
             }, status=status.HTTP_200_OK)
 
-        return Response({"status": "error", "error": "Invalid or expired code."}, status=400)
+        return Response({"status": "error", "error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"}, status=400)
     
     @RESEND_OTP_SCHEMA
     @action(detail=False, methods=['post'], url_path='resend-otp')
     def resend_otp(self, request):
-        """
-        Allows users to request a new OTP if the previous one was not received.
-        """
+        """OTP ያልደረሳቸው ተጠቃሚዎች በኢሜል እንዲጠይቁ ያስችላል"""
         email = request.data.get('email')
         
         if not email:
-            return Response({"error": "Email field is required."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "ኢሜል ማስገባት ግዴታ ነው።"}, status=status.HTTP_400_BAD_REQUEST)
 
         user = User.objects.filter(email=email).first()
         
         if not user:
-            return Response({"error": "User not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"error": "ተጠቃሚው አልተገኘም።"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Skip resending if the account is already active
+        # ተጠቃሚው ቀድሞውኑ Active ከሆነ ደግሞ መላክ አያስፈልግም
         if user.is_active:
-            return Response({"message": "This account is already active."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"message": "ይህ አካውንት ቀድሞውኑ የነቃ (Active) ነው።"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Enforce ban check before sending communication
+        # ሚድልዌር ውስጥ የሰራነውን የ Ban Check እዚህም በከፊል እንጠቀማለን
         if user.is_banned:
-            return Response({"error": "Cannot send OTP to a banned account."}, status=status.HTTP_403_FORBIDDEN)
+            return Response({"error": "ይህ አካውንት የታገደ ስለሆነ ኮድ መላክ አይቻልም።"}, status=status.HTTP_403_FORBIDDEN)
 
-        # Triggering the verification service to send email
+        # ሰርቪሱን መጥራት (ሼፉ ስራውን ይጀምራል)
         IdentityVerificationService.send_otp_email(user)
         
         return Response({
             "status": "success",
-            "message": "A new verification code has been sent to your email."
+            "message": "አዲስ የማረጋገጫ ኮድ ወደ ኢሜልዎ ተልኳል።"
         }, status=status.HTTP_200_OK)
-        
     @SOCIAL_AUTH_SCHEMA
     @action(detail=False, methods=['post'], url_path='social-auth')
     def social_auth(self, request):
         """
         UC-03: Social Authentication (Google/Facebook).
-        Frontend sends 'provider' and 'token' (ID Token) for verification.
+        Frontend-ዱ 'provider' እና 'token' (ID Token) ብቻ ይልካል።
         """
         provider = request.data.get('provider')
         token = request.data.get('token')
 
-        # 1. Validate required fields
+        # 1. መረጃው መሟላቱን ቼክ እናደርጋለን
         if not provider or not token:
             return Response(
                 {"error": "Provider and Token are required."}, 
@@ -199,10 +186,10 @@ class AuthViewSet(viewsets.GenericViewSet):
             )
 
         try:
-            # 2. Invoke SocialAuthService - Handles verification and user retrieval/creation
+            # 2. ሰርቪሱን እንጠራለን - ሰርቪሱ ራሱ Verify አድርጎ ተጠቃሚውን ያመጣል
             user = SocialAuthService.register_or_login_social(provider, token)
             
-            # 3. Generate JWT tokens for the authenticated user
+            # 3. ለተጠቃሚው JWT Token እናመነጫለን
             refresh = RefreshToken.for_user(user)
             
             return Response({
@@ -215,41 +202,34 @@ class AuthViewSet(viewsets.GenericViewSet):
             }, status=status.HTTP_200_OK)
 
         except IdentityError as e:
-            # Handle custom IdentityError (e.g., if the account is banned)
+            # ያንተ Custom IdentityError (ለምሳሌ አካውንቱ የታገደ ከሆነ)
             return Response({"error": e.detail, "code": e.code}, status=e.status_code)
             
         except Exception as e:
-            # Catch unexpected system-level errors
+            # ሌሎች ያልተጠበቁ ስህተቶች
             logger.error(f"Unexpected Social Auth Error: {str(e)}")
-            return Response(
-                {"error": "An unexpected error occurred during social authentication."}, 
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-            
+            return Response({"error": "An unexpected error occurred during social authentication."}, status=500)
+    
     @LOGIN_SCHEMA
     @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny])
     def login(self, request):
-        """
-        UC-01: Standard Email/Password Login.
-        Supports Multi-Factor Authentication (MFA) redirection and Ban Enforcement.
-        """
         email = request.data.get('email')
         password = request.data.get('password')
         
         user = authenticate(email=email, password=password)
 
         if not user:
-            return Response({"error": "Invalid email or password."}, status=status.HTTP_401_UNAUTHORIZED)
+            return Response({"error": "የተሳሳተ email ወይም የይለፍ ቃል"}, status=401)
 
-        # --- Security Check: Ban Enforcement ---
+        # --- አዲሱ የደህንነት ፍተሻ (FIX) ---
         if user.is_banned:
             log_identity_audit(user, "BANNED_LOGIN_ATTEMPT", "Banned user tried to login.")
             return Response({
-                "error": "This account has been banned due to policy violations.",
+                "error": "ይህ አካውንት በህግ ጥሰት ምክንያት የታገደ ነው።",
                 "code": "account_banned"
-            }, status=status.HTTP_403_FORBIDDEN)
+            }, status=403)
+        # -------------------------------
 
-        # --- MFA Check: Check if Two-Factor Authentication is enabled ---
         if user.mfa_enabled:
             if user.mfa_type == 'EMAIL':
                 IdentityVerificationService.send_otp_email(user)
@@ -258,87 +238,66 @@ class AuthViewSet(viewsets.GenericViewSet):
                 "mfa_required": True,
                 "mfa_type": user.mfa_type,
                 "email": user.email if user.mfa_type == 'EMAIL' else None,
-                "message": "Please enter your two-factor authentication code."
-            }, status=status.HTTP_200_OK)
+                "message": "እባክዎ ባለሁለት ደረጃ ማረጋገጫ ኮድዎን ያስገቡ።"
+            }, status=200)
 
-        # Generate JWT tokens for direct login if MFA is disabled
         refresh = RefreshToken.for_user(user)
         return Response({
             "user": UserSerializer(user).data,
-            "tokens": {
-                "refresh": str(refresh), 
-                "access": str(refresh.access_token)
-            }
-        }, status=status.HTTP_200_OK)
+            "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)}
+        })
 
     @VERIFY_MFA_SCHEMA
     @action(detail=False, methods=['post'], permission_classes=[permissions.AllowAny], url_path='verify-mfa')
     def verify_mfa(self, request):
-        """
-        UC-02: MFA Verification.
-        Validates the second factor (OTP or TOTP) before issuing full access tokens.
-        """
         email = request.data.get('email')
         code = request.data.get('code')
         
         user = User.objects.filter(email=email).first()
         if not user:
-            return Response({"error": "User not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"error": "ተጠቃሚው አልተገኘም"}, status=404)
 
-        # --- Post-Login Security Check: Ensure user hasn't been banned during the session ---
+        # --- እዚህም ጋር ቼክ ማድረግ አለብን (FIX) ---
         if user.is_banned:
-            return Response({
-                "error": "Account is restricted. Access denied.",
-                "code": "account_banned"
-            }, status=status.HTTP_403_FORBIDDEN)
+            return Response({"error": "አካውንቱ የታገደ ስለሆነ መቀጠል አይቻልም።"}, status=403)
+        # ---------------------------------------
 
-        # Validate the MFA code via ProfileService
         is_valid = ProfileService.verify_mfa_code(user, code)
         
         if is_valid:
             refresh = RefreshToken.for_user(user)
             return Response({
                 "user": UserSerializer(user).data,
-                "tokens": {
-                    "refresh": str(refresh), 
-                    "access": str(refresh.access_token)
-                }
-            }, status=status.HTTP_200_OK)
+                "tokens": {"refresh": str(refresh), "access": str(refresh.access_token)}
+            })
         
-        return Response({"error": "Invalid verification code."}, status=status.HTTP_400_BAD_REQUEST)
-       
+        return Response({"error": "የተሳሳተ የማረጋገጫ ኮድ"}, status=400)
+        
+        return Response({"error": "የተሳሳተ የማረጋገጫ ኮድ"}, status=400)
     @MANAGE_PROFILE_SCHEMA
     @action(detail=False, methods=['get', 'patch'], url_path='me')
     def manage_profile(self, request):
-        """
-        UC-04 & UC-05: My Status (GET) & Update Profile (PATCH).
-        Allows authenticated users to retrieve their profile or update details partially.
-        """
+        """4 & 5. My Status (GET) & Update Profile (PATCH)"""
         user = request.user
         if request.method == 'PATCH':
-            # Partial update to allow modifying specific fields without sending the full object
             serializer = self.get_serializer(user, data=request.data, partial=True)
             if serializer.is_valid():
                 serializer.save()
-                return Response(serializer.data, status=status.HTTP_200_OK)
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+                return Response(serializer.data)
+            return Response(serializer.errors, status=400)
         
-        # Default GET behavior: Return current user profile data
         serializer = self.get_serializer(user)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(serializer.data)
 
     @UPGRADE_FAYDA_SCHEMA
     @action(detail=False, methods=['post'], url_path='upgrade-fayda')
     def upgrade_to_fayda(self, request):
-        """
-        UC-06: Upgrade to Fayda - National Identity Verification Endpoint.
-        Elevates user trust level to Level 2 upon successful validation with Fayda API.
-        """
+        """6. Upgrade to Fayda - ማንነትን በፋይዳ የማረጋገጫ Endpoint"""
         serializer = FaydaVerificationSerializer(data=request.data)
         
         if serializer.is_valid():
             try:
-                # Invoke the verification service to handle external API communication and DB updates
+                # ሰርቪሱን እንጠራለን
                 user, msg = IdentityVerificationService.upgrade_to_level_2(
                     user=request.user, 
                     fayda_id=serializer.validated_data['fayda_id']
@@ -346,11 +305,11 @@ class AuthViewSet(viewsets.GenericViewSet):
                 return Response({
                     "status": "success",
                     "trust_level": user.trust_level, 
-                    "message": "Identity successfully verified via Fayda National ID!"
+                    "message": "ማንነትዎ በፋይዳ በተሳካ ሁኔታ ተረጋግጧል!"
                 }, status=status.HTTP_200_OK)
 
             except (IdentityError, ServiceUnavailableError) as e:
-                # Catching known business logic or service connectivity errors
+                # በሰርቪሱ የተወረወሩ የታወቁ ስህተቶችን መያዝ
                 return Response({
                     "status": "error",
                     "error": str(e.detail),
@@ -358,105 +317,81 @@ class AuthViewSet(viewsets.GenericViewSet):
                 }, status=status.HTTP_400_BAD_REQUEST)
                 
             except Exception as e:
-                # Catch-all for unexpected internal system failures
-                logger.error(f"Fayda Upgrade Error: {str(e)}")
+                # ያልታሰቡ ስህተቶች ካሉ
                 return Response({
                     "status": "error",
-                    "error": "An unexpected error occurred. Please try again later."
+                    "error": "የማይታወቅ ስህተት ገጥሟል። እባክዎ ቆይተው ይሞክሩ።"
                 }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     # --- 3. Password Recovery ---
-
     @FORGOT_PASSWORD_SCHEMA
     @action(detail=False, methods=['post'], url_path='forgot-password')
     def forgot_password(self, request):
-        """
-        UC-07: Forgot Password.
-        Initiates password recovery by sending an OTP via IdentityVerificationService.
-        """
+        """7. Forgot Password - IdentityVerificationService.send_otp_emailን ይጠራል"""
         email = request.data.get('email')
         user = User.objects.filter(email=email).first()
         if user:
             IdentityVerificationService.send_otp_email(user)
-            return Response({"message": "A verification code has been sent to your email."}, status=status.HTTP_200_OK)
-        return Response({"error": "Email address not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"message": "የማረጋገጫ ኮድ ወደ ኢሜልዎ ተልኳል።"})
+        return Response({"error": "ኢሜሉ አልተገኘም"}, status=404)
 
     @RESET_PASSWORD_SCHEMA
     @action(detail=False, methods=['post'], url_path='reset-password')
     def reset_password(self, request):
-        """
-        UC-08: Reset Password.
-        Validates the OTP and updates the user's password. The OTP is consumed upon successful validation.
-        """
+        """8. Reset Password - (ኮዱን አረጋግጦ ወዲያውኑ ያጠፋል)"""
         email = request.data.get('email')
         otp = request.data.get('otp')
         new_password = request.data.get('new_password')
         
         if not email or not otp or not new_password:
-            return Response({"error": "Email, OTP code, and new password are required."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "ኢሜል፣ ኮድ እና አዲስ የይለፍ ቃል ያስፈልጋሉ።"}, status=400)
 
-        # 1. Verify and consume the OTP via IdentityVerificationService
+        # 1. ማዕከላዊውን verify_and_consume_otp እንጥራለን (በዚያውም ካች ይጠፋል)
         if IdentityVerificationService.verify_and_consume_otp(email, otp):
             user = User.objects.filter(email=email).first()
             if not user:
-                return Response({"error": "User not found."}, status=status.HTTP_404_NOT_FOUND)
+                return Response({"error": "ተጠቃሚው አልተገኘም።"}, status=404)
             
-            # 2. Securely set the new password
+            # 2. አዲሱን ፓስወርድ እናስቀምጣለን
             user.set_password(new_password)
             user.save()
             
-            log_identity_audit(user, "PASSWORD_RESET", "Password changed via OTP recovery flow.")
+            log_identity_audit(user, "PASSWORD_RESET", "Password changed via OTP.")
             
             return Response({
                 "status": "success",
-                "message": "Password reset successful. You can now log in with your new password."
-            }, status=status.HTTP_200_OK)
+                "message": "የይለፍ ቃልዎ በተሳካ ሁኔታ ተቀይሯል። አሁን መግባት ይችላሉ።"
+            }, status=200)
 
         return Response({
             "status": "error", 
-            "error": "Invalid or expired verification code."
-        }, status=status.HTTP_400_BAD_REQUEST)
+            "error": "የተሳሳተ ወይም ጊዜው ያለፈበት ኮድ።"
+        }, status=400)
 
     # --- 4. Security & Sessions ---
-
     @CHANGE_PASSWORD_SCHEMA
     @action(detail=False, methods=['post'], url_path='change-password')
     def change_password(self, request):
-        """
-        UC-09: Change Password (Authenticated User).
-        Allows a logged-in user to update their password after verifying the old one.
-        """
+        """9. Change Password (Authenticated User)"""
         user = request.user
-        old_password = request.data.get("old_password")
-        new_password = request.data.get("new_password")
-
-        if not user.check_password(old_password):
-            return Response({"error": "The old password provided is incorrect."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        user.set_password(new_password)
+        if not user.check_password(request.data.get("old_password")):
+            return Response({"error": "የድሮው የይለፍ ቃል የተሳሳተ ነው።"}, status=400)
+        user.set_password(request.data.get("new_password"))
         user.save()
-        
-        # Updating the session hash to prevent the user from being logged out
         update_session_auth_hash(request, user)
-        
-        return Response({"message": "Your password has been updated successfully."}, status=status.HTTP_200_OK)
+        return Response({"message": "የይለፍ ቃልዎ ተቀይሯል።"})
+
     
     @TOGGLE_MFA_SCHEMA
     @action(detail=False, methods=['post'], url_path='toggle-mfa')
     def toggle_mfa(self, request):
-        """
-        UC-10: Toggle MFA Settings.
-        Allows users to enable/disable MFA or switch between EMAIL and TOTP types.
-        Handles initial challenges and setup requirements for TOTP.
-        """
         enable = request.data.get('enable', True)
         mfa_type = request.data.get('mfa_type', 'EMAIL')
         verification_code = request.data.get('verification_code') or request.data.get('old_code')
         
         try:
-            # Delegate MFA logic to ProfileService
             user = ProfileService.toggle_mfa(
                 request.user, 
                 enable=enable, 
@@ -464,34 +399,34 @@ class AuthViewSet(viewsets.GenericViewSet):
                 verification_code=verification_code
             )
             
-            # --- Success Scenarios ---
+            # --- የስኬት ምላሽ (Success Responses) ---
             if enable:
-                # Scenario 1: Switching to TOTP (Initial Setup initiated)
+                # ሁኔታ 1: ወደ TOTP መቀየር (ገና ማረጋገጫ ያስፈልገዋል)
                 if mfa_type == 'TOTP':
                     return Response({
                         "status": "pending",
-                        "message": "TOTP MFA setup initiated. Please verify the App code via /confirm-mfa-setup/.",
+                        "message": "የTOTP MFA ዝግጅት ተጀምሯል። እባክዎ አዲሱን የApp ኮድ በ /confirm-mfa-setup/ ያረጋግጡ።",
                         "mfa_type": "TOTP",
                         "otp_uri": ProfileService.get_totp_uri(user),
                         "mfa_secret": user.mfa_secret
                     }, status=status.HTTP_200_OK)
                 
-                # Scenario 2: Switching to EMAIL (Verification completed successfully)
+                # ሁኔታ 2: ወደ EMAIL መቀየር (እዚሁ ተጠናቋል)
                 return Response({
                     "status": "success",
-                    "message": "MFA has been successfully set to EMAIL.",
+                    "message": "MFA በተሳካ ሁኔታ ወደ EMAIL ተቀይሯል።",
                     "mfa_type": "EMAIL",
                     "mfa_enabled": True
                 }, status=status.HTTP_200_OK)
             
-            # Scenario 3: Disabling MFA entirely
+            # ሁኔታ 3: MFAን ሙሉ በሙሉ ማጥፋት
             return Response({
                 "status": "success", 
-                "message": "MFA has been successfully disabled."
+                "message": "MFA በተሳካ ሁኔታ ጠፍቷል።"
             }, status=status.HTTP_200_OK)
 
         except IdentityError as e:
-            # Handling challenges where a verification code is required to proceed
+            # ኮድ ገና ሲጠየቅ (Challenge)
             if e.code == "verification_required":
                 return Response({
                     "status": "verification_required",
@@ -500,7 +435,7 @@ class AuthViewSet(viewsets.GenericViewSet):
                     "next_step": "/api/v1/auth/confirm-mfa-setup/"
                 }, status=status.HTTP_202_ACCEPTED)
             
-            # Handle other business logic errors
+            # ሌሎች ስህተቶች
             return Response({
                 "status": "error",
                 "error": str(e.detail),
@@ -508,37 +443,33 @@ class AuthViewSet(viewsets.GenericViewSet):
             }, status=status.HTTP_400_BAD_REQUEST)
             
         except Exception as e:
-            # Catch-all for unexpected internal failures
-            logger.error(f"Unexpected MFA Toggle Error: {str(e)}")
             return Response(
-                {"status": "error", "error": "An unexpected error occurred during MFA setup."}, 
+                {"status": "error", "error": "የማይታወቅ ስህተት ገጥሟል።"}, 
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-            
     @CONFIRM_MFA_SETUP_SCHEMA
     @action(detail=False, methods=['post'], url_path='confirm-mfa-setup')
     def confirm_mfa_setup(self, request):
         """
-        Step 2: MFA Confirmation.
-        Validates the setup code and officially activates 'mfa_enabled' for the user.
-        This ensures MFA is only enabled after a successful verification of the setup.
+        ደረጃ 2፡ ኮዱን አረጋግጦ MFAን በይፋ ማብሪያ (Confirm)
+        ተጠቃሚው ኮዱን ሲልክ ብቻ 'mfa_enabled' ወደ True ይቀየራል።
         """
         code = request.data.get('code')
         if not code:
             return Response({
                 "status": "error",
-                "error": "Verification code is required."
+                "error": "የማረጋገጫ ኮድ ያስፈልጋል።"
             }, status=status.HTTP_400_BAD_REQUEST)
             
-        # Invoke ProfileService to validate the setup code and enable MFA
+        # ሰርቪሱ ኮዱን አረጋግጦ በይፋ ያበራዋል
         success, message = ProfileService.confirm_and_enable_mfa(request.user, code)
         
         if success:
             return Response({
                 "status": "success", 
                 "message": message,
-                "mfa_enabled": True,
-                "mfa_type": request.user.mfa_type 
+                "mfa_enabled": True,  # <--- ይህ ለ Frontend በጣም ጠቃሚ ነው
+                "mfa_type": request.user.mfa_type # የትኛው እንደበራ ለማወቅ
             }, status=status.HTTP_200_OK)
         
         return Response({
@@ -546,57 +477,53 @@ class AuthViewSet(viewsets.GenericViewSet):
             "error": message,
             "code": "invalid_verification_code"
         }, status=status.HTTP_400_BAD_REQUEST)
-        
     @LOGOUT_SCHEMA
     @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'])
     def logout(self, request):
-        """
-        UC-11: Logout.
-        Invalidates the session by blacklisting the provided Refresh Token.
-        """
+        """11. Logout - Blacklist Refresh Token"""
         try:
-            refresh_token = request.data.get("refresh")
-            token = RefreshToken(refresh_token)
+            token = RefreshToken(request.data.get("refresh"))
             token.blacklist()
-            return Response({"message": "Successfully logged out."}, status=status.HTTP_205_RESET_CONTENT)
-        except Exception: 
-            return Response({"error": "Invalid or expired token."}, status=status.HTTP_400_BAD_REQUEST)
-        
+            return Response({"message": "በሰላም ወጥተዋል።"}, status=205)
+        except: return Response({"error": "Invalid Token"}, status=400)
 @extend_schema_view(**ADMIN_NGO_VIEWSET_SCHEMAS)
 class AdminIAMViewSet(viewsets.ModelViewSet):
     """
     SYSTEM ADMIN MODULE (SRS 3.4.2.2):
-    Exclusive authority for EthioTrust System Administrators (Super-admins).
-    Handles NGO registration, compliance locking, and system health monitoring.
+    ለ EthioTrust ሲስተም አስተዳዳሪዎች ብቻ (Super-admins) የተሰጠ ስልጣን።
+    አዳዲስ NGOዎችን መመዝገብ፣ መቆለፍ እና የሲስተም ጤንነትን መከታተያ።
     """
     queryset = NGO.objects.all().select_related('admin_user', 'onboarded_by')
     serializer_class = NGOSerializer
     
-    # Security: Requires Superuser status and enforced MFA
+    # የደህንነት ጥበቃ (Superuser ብቻ + MFA የግድ ነው)
+    # ማሳሰቢያ፡ IsAdminUser የ django is_superuser ፍላግን ቼክ ያደርጋል
     permission_classes = [permissions.IsAdminUser, IsMFAEnforced]
 
     # ==========================================
-    # 1. NGO Onboarding (Institutional Registration)
+    # 1. NGO Onboarding (ተቋማዊ ምዝገባ)
     # ==========================================
     def perform_create(self, serializer):
         """
-        Creates an NGO via NGOService.onboard_ngo.
-        Elevates the assigned admin to 'Staff' and enforces platform MFA.
+        NGOService.onboard_ngo በመጥራት NGOውን ይፈጥራል፣ 
+        የተመደበውን አድሚን ወደ 'Staff' ከፍ ያደርጋል፣ MFA ያስገድዳል።
         """
-        # The serializer internally invokes NGOService.onboard_ngo logic
+        # Serializer.save() በውስጡ NGOService.onboard_ngoን ይጠራል
         serializer.save()
 
     # ==========================================
-    # 2. Automated Compliance (Policy Enforcement)
+    # 2. Automated Compliance (የፖሊሲ ማስከበር)
     # ==========================================
+    
 
     @FORCE_COMPLIANCE_SCHEMA
     @action(detail=False, methods=['post'], url_path='run-compliance-check')
     def force_compliance_check(self, request):
         """
         UC-06: Midnight Policeman Logic.
-        Identifies and locks NGOs that failed to submit required Proof of Disbursement (PoD).
-        Typically runs via daily Cron Job, but can be manually triggered here.
+        ሪፖርት (PoD) ያላቀረቡ NGOዎችን በሲስተም ደረጃ ፈልጎ ማገጃ።
+        ይህ ተግባር በየቀኑ በክሮን ጆብ (Cron Job) ቢጠራም፣ አድሚኑ እዚህ ጋር በእጅ ማስነሳት ይችላል።
         """
         lock_count = ComplianceService.run_daily_lock_check()
         
@@ -604,18 +531,18 @@ class AdminIAMViewSet(viewsets.ModelViewSet):
             "status": "success",
             "execution_time": request.now if hasattr(request, 'now') else None,
             "locked_ngos_count": lock_count,
-            "message": f"Compliance check completed. {lock_count} organizations have been restricted due to policy violations."
+            "message": f"የፓሊሲ ፍተሻ ተጠናቋል። {lock_count} ድርጅቶች በህግ ጥሰት ታግደዋል።"
         }, status=status.HTTP_200_OK)
 
     # ==========================================
-    # 3. Governance & Control (Manual Override)
+    # 3. Governance & Control (ቁጥጥር)
     # ==========================================
     @TOGGLE_NGO_LOCK_SCHEMA
     @action(detail=True, methods=['post'], url_path='toggle-lock')
     def toggle_ngo_lock(self, request, pk=None):
         """
-        Manually locks or unlocks an NGO (Manual Override).
-        Used for restoring access after an NGO fulfills pending documentation/compliance requirements.
+        NGOዎችን በእጅ ለመቆለፍ ወይም ለመፍታት (Manual Override)።
+        ለምሳሌ፦ አንድ NGO የታገደበትን ሰነድ ሲያሟላ መፍቻ ያገለግላል።
         """
         ngo = self.get_object()
         current_status = ngo.is_locked
@@ -623,7 +550,8 @@ class AdminIAMViewSet(viewsets.ModelViewSet):
         ngo.is_locked = not current_status
         ngo.save(update_fields=['is_locked'])
         
-        # Security Audit Log
+        # ኦዲት ሎግ (Audit Log)
+       
         log_identity_audit(
             request.user, 
             "MANUAL_LOCK_TOGGLE", 
@@ -639,20 +567,15 @@ class AdminIAMViewSet(viewsets.ModelViewSet):
     @NGO_AUDIT_TRAIL_SCHEMA
     @action(detail=True, methods=['get'], url_path='audit-trail')
     def get_ngo_audit_trail(self, request, pk=None):
-        """
-        Retrieves the audit history for a specific NGO (Registration, Bans, Staff changes).
-        Endpoint reserved for governance and transparency reporting.
-        """
+        """የአንድን NGO ታሪክ (ምዝገባ፣ እገዳ፣ የሰራተኛ ለውጥ) ማያ Endpoint።"""
         ngo = self.get_object()
-        # Integration with AuditLog model for granular traceability (Future Implementation)
+        # እዚህ ጋር ከ AuditLog ሞዴል ዳታውን ማምጣት ይቻላል (ወደፊት የሚሰራ)
         return Response({"message": f"Audit trail for {ngo.ngo_name} is under development."})
-    
 @extend_schema_view(**NGO_STAFF_VIEWSET_SCHEMAS)
 class NGOStaffViewSet(viewsets.ModelViewSet):
     """
     IAM Module: NGO Workforce & Governance (SRS 3.4.2.3).
-    Handles administrative actions including Staffing, PBAC (Policy Based Access Control), 
-    and Official Pardons within an NGO tenant.
+    በ NGO አድሚን ብቻ የሚከናወኑ ተግባራት (Staffing, PBAC, and Official Pardons)።
     """
     queryset = NGOStaff.objects.all()
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
@@ -660,9 +583,6 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
     search_fields = ['user__full_name', 'user__phone_number']
 
     def get_serializer_class(self):
-        """
-        Dynamic serializer mapping based on the administrative action.
-        """
         if self.action in ['grant_access', 'list_permissions']:
             return UserPermissionSerializer
         if self.action == 'manage_ngo':
@@ -673,13 +593,13 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         """
-        Admin-centric permission mapping:
-        - List/Retrieve: Accessible by any authenticated staff member with clean identity.
-        - Mutations (Hiring, Permissions, Pardons): Strictly reserved for NGO Admins.
+        አድሚን-ተኮር ፐርሚሽኖች፡
+        - ዝርዝር ማየት (List/Retrieve) ለማንኛውም ሰራተኛ ይፈቀዳል።
+        - ወሳኝ ለውጦች (ቅጥር፣ ስልጣን መስጠት፣ ይቅርታ) ግን ለአድሚን ብቻ።
         """
         base_guards = [permissions.IsAuthenticated(), IsIdentityClean(), IsMFAEnforced(), IsTenantMember()]
         
-        # Actions strictly restricted to NGO Administrators
+        # የአድሚን ብቻ ተግባራት (Critical Admin Actions)
         admin_actions = [
             'create', 'update', 'partial_update', 'destroy', 
             'grant_access', 'blacklist_user', 'pardon_user'
@@ -691,23 +611,15 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
         return base_guards
 
     def get_queryset(self):
-        """
-        Multi-tenant Isolation logic:
-        Ensures users can only view staff members belonging to their specific NGO.
-        Superusers maintain global visibility for system-wide auditing.
-        """
+        """Multi-tenant Isolation: የራሱን ድርጅት ሰራተኞች ብቻ።"""
         user = self.request.user
         if user.is_superuser:
             return NGOStaff.objects.all().select_related('user', 'ngo')
         return NGOStaff.objects.filter(ngo=user.ngo).select_related('user', 'ngo')
 
     # --- 1. Staff Management ---
-
     def perform_destroy(self, instance):
-        """
-        Demotes a staff member back to a normal user account before removal.
-        Utilizes StaffService for secure status transition.
-        """
+        """ሰራተኛን አውርዶ ወደ Normal User መመለስ።"""
         StaffService.demote_to_normal_user(
             admin_user=self.request.user, 
             staff_instance=instance
@@ -715,50 +627,38 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
         instance.delete()
 
     # --- 2. PBAC (Access Control) ---
-
     @GRANT_ACCESS_SCHEMA
     @action(detail=True, methods=['post'], url_path='grant-access')
     def grant_access(self, request, pk=None):
-        """
-        Assigns specific operational permissions to a staff member.
-        Permissions are tracked by the granting administrator for auditing.
-        """
         staff_member = self.get_object()
         serializer = self.get_serializer(data=request.data)
         if serializer.is_valid():
             serializer.save(user=staff_member.user, granted_by=request.user)
-            return Response({"message": f"Permissions successfully granted to {staff_member.user.full_name}."})
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"message": f"ለ {staff_member.user.full_name} ስልጣን ተሰጥቷል።"})
+        return Response(serializer.errors, status=400)
 
-    # --- 3. Reputation & Pardon (Administrative Authority) ---
-
+    # --- 3. Reputation & Pardon (The Admin Power) ---
     @BLACKLIST_USER_SCHEMA
     @action(detail=False, methods=['post'], url_path='blacklist-user')
     def blacklist_user(self, request):
-        """
-        Allows an admin to locally blacklist a user from receiving services from the NGO.
-        This action is logged for compliance and reputation tracking.
-        """
+        """አድሚኑ በይፋ አንድን ተጠቃሚ ድርጅቱ እንዳያስተናግደው ማገጃ።"""
         serializer = self.get_serializer(data=request.data)
         if serializer.is_valid():
-            try:
-                target_user = User.objects.get(phone_number=serializer.validated_data['phone_number'])
-                ReputationService.blacklist_user_locally(
-                    reviewer=request.user,
-                    target_user=target_user,
-                    reason=serializer.validated_data['reason']
-                )
-                return Response({"message": "User has been successfully blacklisted by the organization."})
-            except User.DoesNotExist:
-                return Response({"error": "User with this phone number not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            target_user = User.objects.get(phone_number=serializer.validated_data['phone_number'])
+            ReputationService.blacklist_user_locally(
+                reviewer=request.user,
+                target_user=target_user,
+                reason=serializer.validated_data['reason']
+            )
+            return Response({"message": "ተጠቃሚው በድርጅቱ ስም ታግዷል።"})
+        return Response(serializer.errors, status=400)
 
     @PARDON_USER_SCHEMA
     @action(detail=False, methods=['post'], url_path='pardon-user')
     def pardon_user(self, request):
         """
-        Official Pardon: Removes a user from the local NGO blacklist.
-        This is a sensitive action reserved exclusively for NGO Administrators.
+        ይቅርታ ማድረግ (Admin Only)። 
+        አንድ ተጠቃሚ ከጥቁር መዝገብ እንዲወጣ የሚፈቀደው በአድሚኑ ውሳኔ ብቻ ነው።
         """
         serializer = self.get_serializer(data=request.data)
         if serializer.is_valid():
@@ -769,47 +669,43 @@ class NGOStaffViewSet(viewsets.ModelViewSet):
             ).delete()
             
             if deleted:
-                return Response({"message": "User has been successfully pardoned and removed from the blacklist."})
-            return Response({"error": "User is not currently in the blacklist."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"message": "ተጠቃሚው ከጥቁር መዝገብ ወጥቷል። (Pardoned)"})
+            return Response({"error": "ተጠቃሚው በጥቁር መዝገብ ውስጥ የለም።"}, status=404)
+        return Response(serializer.errors, status=400)
 
     # --- 4. NGO Info ---
-
     @MANAGE_NGO_SCHEMA
     @action(detail=False, methods=['get', 'patch'], url_path='my-ngo')
     def manage_ngo(self, request):
-        """
-        Handles retrieval and partial updates of the NGO's institutional profile.
-        """
         ngo = request.user.ngo
         if request.method == 'PATCH':
             serializer = self.get_serializer(ngo, data=request.data, partial=True)
             if serializer.is_valid():
                 serializer.save()
-                return Response(serializer.data, status=status.HTTP_200_OK)
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        
-        return Response(self.get_serializer(ngo).data, status=status.HTTP_200_OK)
+                return Response(serializer.data)
+            return Response(serializer.errors, status=400)
+        return Response(self.get_serializer(ngo).data)
+
 @extend_schema_view(**REPUTATION_VIEWSET_SCHEMAS)
 class ReputationViewSet(viewsets.GenericViewSet):
     """
     IAM Module: Reputation & Trust Management (SRS 3.4.1).
-    Centralized hub for front-line reviewers to report fraudulent activities.
-    Ensures the EthioTrust ecosystem remains secure and free from malicious actors.
+    የፊት መስመር ሰራተኞች (Reviewers) አጭበርባሪዎችን ሪፖርት የሚያደርጉበት ማዕከል።
+    ይህ ክፍል EthioTrust ከአጭበርባሪዎች የጸዳ እንዲሆን ይረዳል።
     """
     
-    # Access restricted to authenticated tenant members with enforced MFA and clean identity status.
+    # ማንኛውም የድርጅቱ ሰራተኛ (MFA የበራለት) ሪፖርት ማድረግ ይችላል።
     permission_classes = [permissions.IsAuthenticated, IsMFAEnforced, IsIdentityClean, IsTenantMember]
 
     # ==========================================
-    # 1. Reporting Logic (Fraud Prevention)
+    # 1. Reporting Logic (አጭበርባሪን ሪፖርት ማድረጊያ)
     # ==========================================
     @action(detail=False, methods=['post'], url_path='report-user')
     def report_and_blacklist(self, request):
         """
         UC-03: Fraud Prevention.
-        Allows an NGO staff member (Reviewer) to report users for fraudulent activities.
-        If a user is reported by 3 different organizations, a system-wide (Global Ban) is enforced.
+        የ NGO ሰራተኛ (Reviewer) የሀሰት ካምፔይን የከፈተን ተጠቃሚ ሪፖርት ማድረጊያ።
+        3 ድርጅቶች ሪፖርት ካደረጉት በሲስተም ደረጃ (Global Ban) ይታገዳል።
         """
         serializer = UserBlacklistSerializer(data=request.data)
         if not serializer.is_valid():
@@ -817,13 +713,13 @@ class ReputationViewSet(viewsets.GenericViewSet):
 
         reviewer = request.user
         target_phone = serializer.validated_data['phone_number']
-        reason = serializer.validated_data.get('reason', "Repeated fraudulent campaign attempts.")
+        reason = serializer.validated_data.get('reason', "ተደጋጋሚ የሀሰት ካምፔይን ሙከራ")
 
         try:
             target_user = User.objects.get(phone_number=target_phone)
             
-            # ReputationService: Handles local blacklisting, increments report counts, 
-            # and triggers Global Ban if the threshold is met.
+            # ReputationService: Local Blacklist ይፈጥራል፣ የሪፖርት ብዛት ይቆጥራል፣ 
+            # አስፈላጊ ከሆነም Global Ban ይጥላል።
             blacklist_count = ReputationService.blacklist_user_locally(
                 reviewer=reviewer,
                 target_user=target_user,
@@ -831,10 +727,10 @@ class ReputationViewSet(viewsets.GenericViewSet):
             )
 
             is_globally_banned = not target_user.is_active
-            message = f"User '{target_user.full_name}' has been added to the local blacklist."
+            message = f"ተጠቃሚው '{target_user.full_name}' በጥቁር መዝገብ ውስጥ ገብቷል።"
             
             if is_globally_banned:
-                message += f" User has been globally banned due to reports from {blacklist_count} different organizations."
+                message += f" በ {blacklist_count} ድርጅቶች ሪፖርት ስለተደረገ በሲስተም ደረጃ ታግዷል።"
 
             return Response({
                 "status": "success",
@@ -844,22 +740,21 @@ class ReputationViewSet(viewsets.GenericViewSet):
             }, status=status.HTTP_201_CREATED)
 
         except User.DoesNotExist:
-            return Response({"error": "Target user not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"error": "ተጠቃሚው አልተገኘም"}, status=status.HTTP_404_NOT_FOUND)
 
     # ==========================================
-    # 2. Blacklist Management (Inquiry)
+    # 2. Blacklist Management (የዝርዝር ማያ)
     # ==========================================
     @action(detail=False, methods=['get'], url_path='my-blacklist')
     def list_ngo_blacklist(self, request):
         """
-        Enables staff members to view the list of users blacklisted by their specific organization.
-        Enforces Data Isolation: Users can only view records within their own NGO tenant.
+        ሰራተኞች ድርጅታቸው ያገዳቸውን ሰዎች ዝርዝር እንዲያዩ ይፈቅዳል።
+        (Data Isolation: የራሳቸውን NGO ዝርዝር ብቻ ነው ማየት የሚችሉት)
         """
         blacklist = NGOBlacklist.objects.filter(
             ngo=request.user.ngo
         ).select_related('user', 'reviewer')
         
-        # Mapping the results for a clean API response
         data = [{
             "user_name": item.user.full_name,
             "phone": item.user.phone_number,

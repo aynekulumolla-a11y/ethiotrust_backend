@@ -1,41 +1,32 @@
-"""
-Core Abstract Models for EthioTrust System.
-
-This module provides reusable base classes for other models across the system
-to ensure consistency in auditing, status management, and security.
-"""
-
-import uuid
 from django.db import models
+import uuid
 
 class TimeStampedModel(models.Model):
     """
-    An abstract base class model that provides self-updating
-    'created_at' and 'updated_at' fields.
+    Abstract model to provide self-updating 'created_at' and 'updated_at' fields.
+    Referenced from Section 3.4.2: All logical entities require timestamp tracking 
+    for audit trails.
     """
     created_at = models.DateTimeField(
-        auto_now_add=True,
-        db_index=True,  # Added index for performance in audit logs
+        auto_now_add=True, 
         help_text="The timestamp when the record was first created."
     )
     updated_at = models.DateTimeField(
-        auto_now=True,
+        auto_now=True, 
         help_text="The timestamp when the record was last modified."
     )
 
     class Meta:
         abstract = True
-        ordering = ['-created_at']  # Default to newest first
 
 
 class ActivatableModel(models.Model):
     """
-    An abstract base class model for entities that can be toggled on or off.
-    Useful for status management of NGOs and Campaigns.
+    Abstract model for entities that can be toggled on/off.
+    Relevant for NGO verification and Campaign status management (Section 3.4.2.2).
     """
     is_active = models.BooleanField(
         default=True,
-        db_index=True,
         help_text="Indicates if the record is currently active or disabled."
     )
 
@@ -45,14 +36,14 @@ class ActivatableModel(models.Model):
 
 class UUIDModel(models.Model):
     """
-    An abstract base class model that provides a Universally Unique Identifier (UUID).
-    Recommended for public-facing URLs and external API integration for security.
+    Provides a Universally Unique Identifier (UUID) instead of plain Integers 
+    for security where needed, though the document uses INT PKs, UUIDs are 
+    recommended for public-facing URLs.
     """
     uuid = models.UUIDField(
-        default=uuid.uuid4,
-        editable=False,
-        unique=True,
-        db_index=True
+        default=uuid.uuid4, 
+        editable=False, 
+        unique=True
     )
 
     class Meta:
