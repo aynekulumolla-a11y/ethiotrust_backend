@@ -17,8 +17,7 @@ logger = logging.getLogger(__name__)
 
 # Core Custom Exceptions
 from core.exceptions import (
-    IdentityError, ServiceUnavailableError, 
-    PermissionDeniedError, ComplianceError
+    IdentityError, ServiceUnavailableError
 )
 
 # Identity Serializers
@@ -31,15 +30,15 @@ from .serializers import (
 # Identity Services
 from .services import (
     IdentityVerificationService, ProfileService, 
-    SocialAuthService, StaffService, PermissionService, 
-    NGOService, ComplianceService, ReputationService, 
-    GovernanceService
+    SocialAuthService, StaffService, 
+     ComplianceService, ReputationService
 )
+   
 
 # Models and Permissions
 from .models import (
-    NGOStaff, UserPermission, NGO, User, 
-    NGOBlacklist, GlobalFaydaBlacklist
+    NGOStaff, NGO, User, 
+    NGOBlacklist
 )
 from .permissions import (
     IsIdentityClean, IsMFAEnforced, IsTenantMember, 
@@ -49,34 +48,38 @@ from .permissions import (
 class AuthViewSet(viewsets.GenericViewSet):
     """
     IAM Module: Comprehensive Authentication & Identity ViewSet.
-    Fully integrated with IdentityVerificationService and SocialAuthService.
+    Standardized for OpenAPI 3.0 (Swagger) compatibility.
     """
-    serializer_class = UserSerializer
+    # Base serializer for general schema discovery
+    serializer_class = UserSerializer 
+
+    def get_serializer_class(self):
+        """
+        Dynamically returns the appropriate serializer based on the action.
+        This is critical for Swagger UI to render the correct input forms.
+        """
+        if self.action == 'upgrade_to_fayda':
+            return FaydaVerificationSerializer
+        if self.action in ['register', 'manage_profile']:
+            return UserSerializer
+        # Add other mappings as needed (e.g., login, verify_email)
+        return super().get_serializer_class()
 
     def get_permissions(self):
         """
-        Custom permission logic to handle public and protected identity actions.
+        Handles public access for auth and enforced checks for profile management.
         """
-        # 1. Actions allowed without authentication (Public)
         allow_any_actions = [
-            'register', 
-            'social_auth', 
-            'verify_email_otp', 
-            'resend_otp',
-            'forgot_password', 
-            'reset_password',
-            'login',      
-            'verify_mfa'   
+            'register', 'social_auth', 'verify_email_otp', 'resend_otp',
+            'forgot_password', 'reset_password', 'login', 'verify_mfa'   
         ]
         
         if self.action in allow_any_actions:
             return [permissions.AllowAny()]
         
-        # 2. Fayda upgrade requires authentication and Circuit Breaker check
         if self.action == 'upgrade_to_fayda':
             return [permissions.IsAuthenticated(), FaydaCircuitBreaker()]
             
-        # 3. All other actions (MFA toggle, profile management) require auth and clean identity status
         return [permissions.IsAuthenticated(), IsIdentityClean()]
 
     # --- 1. Registration & Verification ---
@@ -85,16 +88,14 @@ class AuthViewSet(viewsets.GenericViewSet):
     @action(detail=False, methods=['post'])
     def register(self, request):
         """
-        1. Register (Local) - Creates user account without issuing tokens.
-        Triggers IdentityVerificationService to create an inactive user and send OTP.
+        Creates a pending user account and triggers OTP dispatch via IdentityVerificationService.
         """
         serializer = self.get_serializer(data=request.data)
         
         if serializer.is_valid():
-            # Creates user with is_active=False and sends OTP to email
+            # Logic: Creates user with is_active=False
             user = serializer.save() 
             
-            # Response without tokens until verification is complete
             return Response({
                 "status": "pending_verification",
                 "message": "Please enter the 6-digit code sent to your email.",
@@ -103,7 +104,8 @@ class AuthViewSet(viewsets.GenericViewSet):
                     "email": user.email,
                     "phone_number": user.phone_number
                 },
-                "next_step": "/api/v1/auth/verify-email/"
+                # Corrected full path for API clarity
+                "next_step": "/api/v1/identity/auth/verify-email/"
             }, status=status.HTTP_201_CREATED)
             
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
