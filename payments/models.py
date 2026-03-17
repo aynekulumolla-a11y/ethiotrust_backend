@@ -40,7 +40,7 @@ class Donation(models.Model):
     def __str__(self):
         return f"Donation {self.donation_id}: {self.amount} {C.SYSTEM_DEFAULTS['CURRENCY']}"
 
-# --- እዚህ ጋር አዲስ ክላስ መጀመር አለበት ---
+
 class SplitTransaction(models.Model):
     """ SPLIT_TRANSACTION Table - Section 3.4.2.14 """
     class SettlementStatus(models.TextChoices):

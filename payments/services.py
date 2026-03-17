@@ -10,7 +10,7 @@ class PaymentService:
     @staticmethod
     def initialize_donation(user, campaign, amount, is_anonymous, email, first_name, last_name):
         with transaction.atomic():
-            # 1. ጊዜያዊ reference በመጠቀም መመዝገብ
+            
             temp_ref = f"TEMP-{uuid.uuid4().hex[:10]}"
             
             donation = Donation.objects.create(
@@ -22,15 +22,15 @@ class PaymentService:
                 chapa_reference=temp_ref 
             )
             
-            # 2. ለ Chapa የሚላክ ቋሚ እና ልዩ Reference
+            
             tx_ref = f"ET-DON-ID-{donation.donation_id}"
             donation.chapa_reference = tx_ref
             donation.save()
 
-            # 3. የ Chapa Subaccount ID-ን ማግኘት
+            
             subaccount_id = campaign.ngo.chapa_subaccount_id
 
-            # 4. Chapaን መጥራት
+            
             chapa = ChapaGateway()
             callback_url = "https://your-api.com/api/payments/webhook/" 
             return_url = f"https://ethiotrust.org/campaigns/{campaign.id}/success"
@@ -48,8 +48,7 @@ class PaymentService:
             )
             
             if chapa_res.get('status') == 'success':
-                # --- ኦዲቱን እዚህ ጋር ነው የምንጨምረው ---
-                # Chapa በስኬት Initialize ማድረጉ ሲረጋገጥ ብቻ ነው ሎግ የምናደርገው
+               
                 from audit.services import AuditService
                 
                 transaction.on_commit(lambda: AuditService.log_action(
@@ -67,7 +66,7 @@ class PaymentService:
                 
                 return chapa_res['data']['checkout_url']
             else:
-                # Chapa ካልተሳካ በከፊል የተፈጠረው ዳታቤዝ በ transaction.atomic ምክንያት Rollback ይደረጋል
+               
                 raise Exception(f"Chapa initialization failed: {chapa_res.get('message')}")
     @staticmethod
     def process_successful_donation(tx_ref, raw_data):
@@ -115,7 +114,7 @@ class PaymentService:
             donor_display = "Anonymous" if donation.is_anonymous else (donation.user.full_name if donation.user else "መልካም አድራጊ")
 
             transaction.on_commit(lambda: (
-                # ሀ. የውስጥ ክፍያ ኦዲት
+               
                 AuditService.log_action(
                     actor=donation.user,
                     action_type="PAYMENT_SUCCESS",
@@ -124,7 +123,7 @@ class PaymentService:
                     new_val={"amount": str(total_amount), "tx_ref": tx_ref}
                 ),
                 
-                # ለ. የክፍፍል (Split) ኦዲት - ፋይናንስ ምርመራ ከመጣ
+                
                 AuditService.log_action(
                     actor=None, # System Action
                     action_type="SPLIT_RECORDED",
@@ -137,7 +136,7 @@ class PaymentService:
                     }
                 ),
 
-                # ሐ. ከፍተኛ ልገሳ ከሆነ Risk Alert መፍጠር
+                
                 AuditService.create_risk_alert(
                     campaign=campaign,
                     alert_type="LARGE_DONATION",
@@ -145,7 +144,7 @@ class PaymentService:
                     description=f"ከፍተኛ ልገሳ ({total_amount} ETB) በ{donor_display} ተመዝግቧል።"
                 ) if total_amount > 50000 else None,
 
-                # መ. ለህዝብ ግልጽነት (Transparency Timeline)
+               
                 AuditService.add_to_timeline(
                     campaign=campaign,
                     event_type="DONATION_RECEIVED",

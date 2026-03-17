@@ -28,31 +28,30 @@ User = get_user_model()
 
 class PaymentModelTest(TestCase):
     def setUp(self):
-        """ለቴስት የሚያስፈልጉ መረጃዎችን በትክክለኛ የፊልድ ስሞች ማዘጋጀት"""
-        # 1. User መፍጠር
+      
         self.user = User.objects.create_user(
             email="test@ethiotrust.org", 
             password="password123",
             full_name="Test Donor"
         )
         
-        # 2. NGO መፍጠር
+       
         self.ngo = NGO.objects.create(
             ngo_name="Test NGO",
             license_number="12345",
             acso_certificate="ACSO-001",
             bank_account_chapa="1000123456",
-            chapa_subaccount_id="TEST_SUB_123", # ይህንን መስመር ጨምር
+            chapa_subaccount_id="TEST_SUB_123",
             admin_user=self.user
         )
 
-        # 3. Category መፍጠር
+       
         self.category = CampaignCategory.objects.create(
             name="Medical",
             description="Medical support"
         )
         
-        # 4. Campaign መፍጠር (ከ campaigns/models.py ጋር የተጣጣመ)
+        
         self.campaign = Campaign.objects.create(
             user=self.user,             
             ngo=self.ngo,
@@ -63,7 +62,7 @@ class PaymentModelTest(TestCase):
             end_date=timezone.now() + datetime.timedelta(days=30)
         )
 
-    # --- 1. የልገሳ መዝገብ መፍጠር (Donation Creation) ---
+   
     def test_donation_creation(self):
         donation = Donation.objects.create(
             user=self.user,
@@ -76,7 +75,7 @@ class PaymentModelTest(TestCase):
         self.assertIn("100.00", str(donation))
         print("✅ Donation Creation Test Passed!")
 
-    # --- 2. የ 95/5 ክፍፍል ስሌት (Calculation Logic) ---
+    
     def test_split_calculation_logic(self):
         amount = Decimal('1000.00')
         donation = Donation.objects.create(
@@ -85,7 +84,7 @@ class PaymentModelTest(TestCase):
             chapa_reference="TX-LOGIC-955"
         )
         
-        # ክፍፍሉን እናሰላለን
+        
         platform_fee = amount * Decimal('0.05')
         ngo_share = amount - platform_fee
         
@@ -101,7 +100,7 @@ class PaymentModelTest(TestCase):
         self.assertEqual(split.ngo_share_95 + split.platform_fee_5, amount)
         print("✅ 95/5 Calculation Logic Test Passed!")
 
-    # --- 3. የ One-to-One ግንኙነት (Duplicate Prevention) ---
+   
     def test_duplicate_split_prevention(self):
         donation = Donation.objects.create(
             campaign=self.campaign,
@@ -109,7 +108,7 @@ class PaymentModelTest(TestCase):
             chapa_reference="TX-UNIQUE-REF"
         )
         
-        # የመጀመሪያው split በትክክል ይፈጠራል
+        
         SplitTransaction.objects.create(
             donation=donation,
             ngo_share_95=Decimal('95.00'),
@@ -117,7 +116,7 @@ class PaymentModelTest(TestCase):
             ngo_bank_target="CBE-123"
         )
         
-        # ሁለተኛውን ለመፍጠር ስንሞክር Error መምጣት አለበት
+       
         with self.assertRaises(IntegrityError):
             SplitTransaction.objects.create(
                 donation=donation,
@@ -127,59 +126,58 @@ class PaymentModelTest(TestCase):
             )
         print("✅ Duplicate Split Prevention Test Passed!")
 
-    # --- 4. የኢንዴክስ እና የስትሪንግ ውክልና (Consistency) ---
+    
     def test_model_consistency(self):
         donation = Donation.objects.create(
             campaign=self.campaign,
             amount=Decimal('500.00'),
             chapa_reference="TX-CONSISTENCY-001"
         )
-        # የ __str__ ውጤት 'Donation [ID]: [Amount]' ማካተቱን ማረጋገጥ
+        
         self.assertIn(str(donation.amount), str(donation))
         self.assertTrue(donation.chapa_reference.startswith("TX-"))
         print("✅ Model Consistency Test Passed!")
-class PaymentServiceAndValidatorTest(PaymentModelTest): # ቅድሙን ዳታ ለመጠቀም
+class PaymentServiceAndValidatorTest(PaymentModelTest):
 
     # 1. Validator Test
     def test_donation_amount_validator(self):
-        """ዝቅተኛ የልገሳ መጠን መከበሩን መፈተሽ"""
-        # ከ 5 ብር በታች ስህተት መሆኑን
+       
+       
         with self.assertRaises(ValidationError):
             validate_donation_amount(2)
         
-        # 5 ብር ትክክል መሆኑን
+        
         self.assertEqual(validate_donation_amount(5), 5)
         print("✅ Validator Test Passed!")
 
     # 2. Service Process Test (በጣም ወሳኝ!)
     def test_process_successful_donation(self):
-        """ክፍያ ሲሳካ የካምፔይን ባላንስ መጨመሩን መፈተሽ"""
-        # ሀ. ልገሳ መፍጠር
+        
         donation = Donation.objects.create(
             campaign=self.campaign,
             amount=Decimal('500.00'),
             chapa_reference="TX-SERVICE-TEST"
         )
         
-        # ለ. ክፍያው ተሳክቷል ብሎ ሰርቪሱን መጥራት
+       
         raw_payload = {"status": "success"} # Fake payload
         PaymentService.process_successful_donation(donation.chapa_reference, raw_payload)
         
-        # ሐ. ማረጋገጫ
+       
         self.campaign.refresh_from_db()
-        self.assertEqual(self.campaign.current_balance, Decimal('500.00')) # ባላንሱ ጨምሯል?
+        self.assertEqual(self.campaign.current_balance, Decimal('500.00')) 
         
         donation.refresh_from_db()
         self.assertEqual(donation.payment_status, Donation.PaymentStatus.SUCCESS) # Success ሆኗል?
         
-        # መ. SplitTransaction ተፈጥሯል?
+        
         self.assertTrue(SplitTransaction.objects.filter(donation=donation).exists())
         print("✅ Service Success Logic Test Passed!")
-class PaymentIntegrationTest(PaymentModelTest): # ቀደም ሲል የፈጠርነውን ዳታ ይጠቀማል
+class PaymentIntegrationTest(PaymentModelTest): 
 
     @patch('payments.integrations.chapa.requests.post')
     def test_full_donation_flow_integration(self, mock_post):
-        # 0. NGO-ው subaccount እንዳለው እናረጋግጥ
+       
         self.ngo.chapa_subaccount_id = "TEST_SUB_ID"
         self.ngo.save()
 
@@ -201,11 +199,10 @@ class PaymentIntegrationTest(PaymentModelTest): # ቀደም ሲል የፈጠር�
             last_name="Beso"
         )
 
-        # 3. አሁን ቼክ እናድርግ
+        
         args, kwargs = mock_post.call_args
         sent_payload = kwargs['json']
         
-        # 'subaccount_id' መላኩን እናረጋግጥ
         self.assertIn('subaccount_id', sent_payload)
         self.assertEqual(sent_payload['subaccount_id'], "TEST_SUB_ID")
         print("✅ Fixed Integration Test Passed!")
@@ -242,7 +239,7 @@ class PaymentAPITest(APITestCase):
         self.assertEqual(response.data['checkout_url'], "https://test.chapa.co/checkout/fake-link")
         print("✅ API Initiation Test Passed!")
 
-    # --- 2. Webhook Security & Async Trigger Test (አዲሱ) ---
+    # --- 2. Webhook Security & Async Trigger Test  ---
     @patch('payments.tasks.async_process_webhook.delay')
     def test_webhook_processing_with_security_success(self, mock_celery_delay):
         webhook_payload = {
@@ -251,8 +248,7 @@ class PaymentAPITest(APITestCase):
             "amount": 500
         }
         
-        # 🚨 ማስተካከያ፡ ዳታውን በትክክል ወደ JSON String እንቀይረው (ከነ ስፔሱ)
-        # DRF በቴስት ጊዜ የሚልከውን አይነት ፎርማት ለመያዝ
+       
         payload_json = json.dumps(webhook_payload, separators=(',', ':'))
         
         signature = hmac.new(
@@ -274,7 +270,7 @@ class PaymentAPITest(APITestCase):
 
     # --- 3. Webhook Security Failure Test ---
     def test_webhook_invalid_signature_denial(self):
-        """የተሳሳተ Signature ሲላክ ውድቅ መደረጉን መፈተሽ"""
+       
         webhook_payload = {"tx_ref": "FAKE", "status": "success"}
         payload_json = json.dumps(webhook_payload) # format ሳይሆን string እናዘጋጅ
         
@@ -290,7 +286,7 @@ class PaymentAPITest(APITestCase):
 
     # --- 4. Full Task Integration Test (E2E) ---
     def test_async_process_webhook_task_logic(self):
-        """የ Celery ታስኩ (task) በእውነት ሰርቪሱን ጠርቶ ዳታቤዝ እንደሚያስተካክል መፈተሽ"""
+       
         from payments.tasks import async_process_webhook
         
         donation = Donation.objects.create(
@@ -299,7 +295,7 @@ class PaymentAPITest(APITestCase):
             chapa_reference="TX-TASK-INT"
         )
         
-        # ታስኩን በቀጥታ (Synchronously) እንጥራው
+       
         async_process_webhook("TX-TASK-INT", {"status": "success"})
         
         self.campaign.refresh_from_db()

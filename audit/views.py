@@ -4,21 +4,21 @@ from .serializers import AuditLogSerializer, RiskAlertSerializer, TimelineSerial
 from drf_spectacular.utils import extend_schema_view, extend_schema
 from .schema import audit_log_list_docs, risk_alert_docs, timeline_docs
 
-# ከ identity ሞጁል ያንተን ፐርሚሽኖች እናስገባለን
+
 from identity.permissions import IsMFAEnforced, IsIdentityClean
 
 @extend_schema_view(
     list=audit_log_list_docs,
-    retrieve=extend_schema(summary="አንድን ኦዲት በዝርዝር ማሳያ")
+    retrieve=extend_schema(summary="Retrieve detailed audit log entry")
 )
 class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    EthioTrust አድሚኖች ብቻ የኦዲት መዝገቦችን እንዲያዩ።
-    ለደህንነት ሲባል MFA የግድ መሆን አለበት።
+    Restricted to EthioTrust Admins only.
+    MFA enforcement is required for security compliance.
     """
     queryset = AuditLog.objects.all().order_by('-created_at')
     serializer_class = AuditLogSerializer
-    # IsAdminUser (Superuser/Staff) እና MFA መኖሩን እናረጋግጣለን
+    # Ensures both Admin status and MFA verification
     permission_classes = [permissions.IsAdminUser, IsMFAEnforced]
 
 @extend_schema_view(
@@ -27,7 +27,7 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
 )
 class RiskAlertViewSet(viewsets.ModelViewSet):
     """
-    የሪስክ አሌርቶችን ለማየት እና እርምጃ ለመውሰድ።
+    ViewSet for monitoring and resolving system risk alerts.
     """
     queryset = RiskAlert.objects.all().order_by('-created_at')
     serializer_class = RiskAlertSerializer
@@ -40,7 +40,7 @@ class RiskAlertViewSet(viewsets.ModelViewSet):
 )
 class TimelineViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    ለካምፔይን ታይምላይን (ይህ ለሁሉም PUBLIC ነው)።
+    Provides campaign transparency timelines (Publicly accessible).
     """
     queryset = TransparencyTimeline.objects.filter(visibility='PUBLIC').order_by('-created_at')
     serializer_class = TimelineSerializer

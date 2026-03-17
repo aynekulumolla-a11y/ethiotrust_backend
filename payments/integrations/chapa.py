@@ -13,9 +13,7 @@ class ChapaGateway(PaymentGateway):
         }
 
     def initialize_payment(self, amount, currency, email, first_name, last_name, tx_ref, callback_url, return_url, subaccount_id=None):
-        """
-        አሁን subaccount_id ከተላከ Chapa 95/5 ክፍፍሉን በራሱ ይሰራል።
-        """
+       
         url = f"{self.base_url}/transaction/initialize"
         payload = {
             "amount": str(amount),
@@ -32,11 +30,11 @@ class ChapaGateway(PaymentGateway):
             }
         }
 
-        # --- አዲሱ Split ሎጂክ ---
+       
         if subaccount_id:
             payload.update({
                 "subaccount_id": subaccount_id,
-                "split_value": 0.05, # 5% ለፕላትፎርሙ (አንተ ጋ) ይቀራል
+                "split_value": 0.05, 
                 "split_type": "percentage"
             })
         

@@ -13,25 +13,25 @@ User = get_user_model()
 
 class AuditServiceTest(TestCase):
     def setUp(self):
-        # 1. User መፍጠር
+       
         self.user = User.objects.create_user(
             email="test@ethiotrust.com", 
             password="password123",
             full_name="Test User"
         )
         
-        # 2. NGO መፍጠር
+       
         self.ngo = NGO.objects.create(ngo_name="Test NGO", admin_user=self.user)
         
-        # 3. Category መፍጠር
+        
         self.category = CampaignCategory.objects.create(name="Health")
         
-        # 4. Campaign መፍጠር (user=self.user ጨምረናል)
+        
         self.campaign = Campaign.objects.create(
             title="Test Campaign", 
             ngo=self.ngo, 
             category=self.category, 
-            user=self.user,        # ይህ ለ "user_id" error መፍትሄ ነው
+            user=self.user,        
             goal_amount=1000,
             end_date=timezone.now() + timedelta(days=30)
         )

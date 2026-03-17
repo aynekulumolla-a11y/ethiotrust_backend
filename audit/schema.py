@@ -3,22 +3,23 @@ from .serializers import AuditLogSerializer, RiskAlertSerializer, TimelineSerial
 
 # 1. Audit Log Documentation
 audit_log_list_docs = extend_schema(
-    summary="የሲስተም ኦዲት መዝገቦችን ዝርዝር ያሳያል",
-    description="አድሚኖች በሲስተሙ ውስጥ የተከናወኑ ማንኛቸውም ለውጦችን (ካምፔይን መፍጠር፣ ክፍያ...) እንዲከታተሉ ይረዳል።",
+    summary="List System Audit Logs",
+    description="Enables Administrators to track all system activities and modifications (e.g., campaign creation, payment processing, etc.) for accountability.",
     responses={200: AuditLogSerializer(many=True)}
 )
 
 # 2. Risk Alert Documentation
 risk_alert_docs = {
     "list": extend_schema(
-        summary="ሁሉንም የሪስክ አሌርቶች ዝርዝር ያሳያል",
+        summary="List All Risk Alerts",
         parameters=[
-            OpenApiParameter("risk_level", type=OpenApiTypes.STR, description="HIGH, MEDIUM, LOW"),
-            OpenApiParameter("resolution_status", type=OpenApiTypes.STR, description="PENDING, RESOLVED, DISMISSED"),
+            OpenApiParameter("risk_level", type=OpenApiTypes.STR, description="Filter by risk severity: HIGH, MEDIUM, LOW"),
+            OpenApiParameter("resolution_status", type=OpenApiTypes.STR, description="Filter by status: PENDING, RESOLVED, DISMISSED"),
         ]
     ),
     "patch": extend_schema(
-        summary="የሪስክ አሌርት ሁኔታን ለመቀየር (ለምሳሌ RESOLVED ለማድረግ)",
+        summary="Update Risk Alert Status",
+        description="Used to modify the resolution status of a specific risk alert (e.g., marking as RESOLVED).",
         request=RiskAlertSerializer,
         responses={200: RiskAlertSerializer}
     )
@@ -26,14 +27,14 @@ risk_alert_docs = {
 
 # 3. Timeline Documentation
 timeline_docs = extend_schema(
-    summary="የካምፔይን ሂደቶችን (Timeline) ያሳያል",
-    description="አንድ ካምፔይን ከጅምሩ እስከ መጨረሻው ያለፈባቸውን ደረጃዎች ለህዝብ ግልጽ በሆነ መልኩ ያቀርባል።",
+    summary="Retrieve Campaign Timelines",
+    description="Publicly presents the chronological stages of a campaign from initiation to completion to ensure full transparency.",
     parameters=[
         OpenApiParameter(
             name='campaign_id', 
             type=OpenApiTypes.INT, 
             location=OpenApiParameter.QUERY, 
-            description='ለአንድ የተወሰነ ካምፔይን ብቻ ታይምላይን ለማግኘት IDውን ይላኩ።',
+            description='Provide the ID to retrieve the timeline for a specific campaign.',
             required=False
         )
     ],

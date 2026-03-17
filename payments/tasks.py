@@ -12,24 +12,24 @@ from decimal import Decimal
 )
 def send_donation_receipt(self, donation_id):
     """
-    ለጋሹ ክፍያ እንደፈጸመ የደስታ መግለጫ እና የደረሰኝ ኢሜል ይልካል።
+    Sends a confirmation email receipt to the donor.
     """
     try:
         donation = Donation.objects.select_related('user', 'campaign').get(donation_id=donation_id)
         
-        # ስሙን ማዘጋጀት (ከ user ካለ አልያም Guest)
-        donor_name = donation.user.full_name if donation.user else "መልካም አድራጊ"
+        # English translations for donor identity and email retrieval
+        donor_name = donation.user.full_name if donation.user else "Anonymous Donor"
         email_address = donation.user.email if donation.user else donation.payment_log.raw_payload.get('customer', {}).get('email')
 
         if not email_address:
              return f"Skipped: No email address found for donation {donation_id}"
 
-        subject = "የልገሳ ደረሰኝ - EthioTrust"
+        subject = "Donation Receipt - EthioTrust"
         message = (
-            f"ሰላም {donor_name}፣\n\n"
-            f"ለካምፔይን '{donation.campaign.title}' ያደረጉት የ {donation.amount} ETB ልገሳ በስኬት ተጠናቋል።\n"
-            f"የእርሶ ድጋፍ ለብዙዎች ተስፋ ይሆናል። እናመሰግናለን!\n\n"
-            f"EthioTrust - ግልጽነት ለበጎ አድራጎት!"
+            f"Hello {donor_name},\n\n"
+            f"Your donation of {donation.amount} ETB for the campaign '{donation.campaign.title}' has been successfully completed.\n"
+            f"Your support brings hope to many. Thank you for your generosity!\n\n"
+            f"EthioTrust - Transparency for Philanthropy!"
         )
 
         send_mail(
@@ -42,20 +42,17 @@ def send_donation_receipt(self, donation_id):
         return f"SUCCESS: Receipt sent to {email_address}"
 
     except Exception as exc:
-        # ኢሜል መላኩ ቢከሽፍ ደጋግሞ እንዲሞክር እናደርጋለን
+        
         raise self.retry(exc=exc)
 
 @shared_task(name="payments.tasks.async_process_webhook")
 def async_process_webhook(tx_ref, raw_data):
-    """
-    ከ Chapa የመጣውን Webhook በስተጀርባ (background) ፕሮሰስ ያደርጋል።
-    ይህ ሰርቨራችን ለ Chapa ፈጣን ምላሽ (200 OK) እንዲሰጥ ይረዳል።
-    """
+    
     from .services import PaymentService
     try:
         donation = PaymentService.process_successful_donation(tx_ref, raw_data)
         
-        # ክፍያው ከተመዘገበ በኋላ ደረሰኝ እንዲላክ ሌላ ታስክ እንጠራለን
+        
         send_donation_receipt.delay(donation.donation_id)
         
         return f"SUCCESS: Webhook processed for TX: {tx_ref}"
