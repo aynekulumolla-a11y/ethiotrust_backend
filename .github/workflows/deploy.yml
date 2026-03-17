@@ -33,14 +33,15 @@ jobs:
       - name: Fetch Latest Workflow Files
         uses: actions/checkout@v3
 
-      # Transfer the updated docker-compose file to the server environment
-      - name: Sync Orchestration File via SCP
+      # Transfer the updated docker-compose AND nginx folder to the server
+      - name: Sync Orchestration and Config Files via SCP
         uses: appleboy/scp-action@master
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          source: "docker-compose.yml"
+          # እዚህ ጋር "nginx/" ፎልደርን ጨምረናል
+          source: "docker-compose.yml,nginx/" 
           target: "~/ethiotrust_backend/"
 
       - name: Provision Containers via SSH
@@ -50,14 +51,15 @@ jobs:
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            # Initialize or navigate to the deployment directory
+            # Navigate to the deployment directory
             mkdir -p ~/ethiotrust_backend
             cd ~/ethiotrust_backend
             
-            # Pull the newly pushed image from the registry
+            # Pull the latest image (Django)
             docker compose pull
             
-            # Restart services with zero-downtime intent using the updated image
+            # Restart all services including the new Nginx container
+            # --force-recreate ensures changes in docker-compose are applied
             docker compose up -d --force-recreate
             
             # Synchronize database schema state

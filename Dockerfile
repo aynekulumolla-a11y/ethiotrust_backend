@@ -13,10 +13,10 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     libpq-dev \
     gcc \
-    netcat-traditional \
+    netcat-openbsd \  
+    curl \             
     libjpeg-dev \
     zlib1g-dev \
-    # OCR & PDF Dependencies
     tesseract-ocr \
     tesseract-ocr-amh \
     libtesseract-dev \
