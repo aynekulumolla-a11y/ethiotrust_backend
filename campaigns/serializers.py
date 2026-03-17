@@ -1,8 +1,10 @@
 import os
 from rest_framework import serializers
+from core.exceptions import ComplianceError
 from .models import (
     CampaignCategory, CategoryRequirement, DocumentEvidence, 
     Campaign, ProofOfDelivery, PodReport
+    
 )
 from core import constants as C
 from .validators import (
