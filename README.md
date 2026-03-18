@@ -1,50 +1,60 @@
 
-# 🇪🇹 EthioTrust Backend  
+# 🇪🇹 EthioTrust Backend
 ### *The Gold Standard for Transparent Giving & NGO Accountability*
 
-![Python](https://img.shields.io/badge/python-3.11-blue.svg)
-![Django](https://img.shields.io/badge/django-5.0-green.svg)
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Build](https://img.shields.io/badge/build-passing-brightgreen.svg)
-![Security](https://img.shields.io/badge/security-MFA--Enforced-red.svg)
+[![Python Version](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/)
+[![Django Version](https://img.shields.io/badge/django-5.0-green.svg)](https://www.djangoproject.com/)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)]()
+[![Security](https://img.shields.io/badge/security-MFA--Enforced-red.svg)]()
+
+---
+
+## 🌐 Live Production
+
+🚀 **API Base URL:**  
+👉 https://ethiotrust-api.duckdns.org/
+
+📘 **Swagger Docs:**  
+👉 https://ethiotrust-api.duckdns.org/docs/
+
+📕 **Redoc Docs:**  
+👉 https://ethiotrust-api.duckdns.org/redoc/
 
 ---
 
 ## 📖 Project Overview
 
-**EthioTrust** is a high-integrity backend platform designed to transform how NGOs and donors interact in Ethiopia.
+**EthioTrust** is a sophisticated, high-integrity backend ecosystem designed to revolutionize how NGOs and donors interact within Ethiopia.
 
-It acts as a **digital trust infrastructure**, ensuring every donation is:
-- Verified  
-- Tracked  
-- Transparently delivered  
+It is a **digital trust infrastructure** engineered to ensure that every cent donated reaches its intended recipient through rigorous verification and automated oversight.
 
 ---
 
 ## ⚠️ The Problem
 
-The Ethiopian philanthropic ecosystem faces:
+The Ethiopian philanthropic landscape faces three major challenges:
 
 1. **Trust Deficit**  
-   Donors lack real-time transparency.
+   Donors lack transparency in fund usage.
 
-2. **Identity Fraud**  
-   Fake NGOs and ghost users reduce credibility.
+2. **Identity & Eligibility Fraud**  
+   Fake accounts and unverified NGOs.
 
-3. **Manual Verification Bottlenecks**  
-   Slow, error-prone vetting processes.
+3. **Manual Vetting Inefficiency**  
+   Slow, error-prone verification systems.
 
 ---
 
 ## ✅ The Solution
 
-EthioTrust solves these challenges through:
+EthioTrust solves these problems using:
 
-- 🔐 **Fayda ID Integration** – Verified identities  
-- 🤖 **AI OCR Vetting (Tesseract)** – Automated document checks  
-- 📊 **Immutable Transparency Timeline** – Public fund tracking  
-- 💸 **95/5 Auto Fund Split** – Instant financial routing  
-- 🛡️ **“Midnight Policeman”** – Automated compliance monitoring  
+- **Fayda ID Integration** → Verified identities  
+- **AI OCR Vetting (Tesseract)** → Automated document validation  
+- **Immutable Transparency Timeline** → Public financial tracking  
+- **95/5 Automated Split** → Fair fund distribution  
+- **"Midnight Policeman"** → Automated compliance enforcement  
 
 ---
 
@@ -53,22 +63,22 @@ EthioTrust solves these challenges through:
 ### 🛡️ Identity & Access Management (IAM)
 - Fayda ID verification  
 - Role-Based Access Control (RBAC)  
-- Multi-Factor Authentication (TOTP)  
+- Multi-Factor Authentication (MFA)  
 
 ### 📋 Smart Campaign Lifecycle
-- OCR-based document verification  
+- OCR-based verification  
 - Campaign lifecycle tracking  
-- NGO eligibility enforcement  
+- Compliance enforcement  
 
 ### 💸 Financial Transparency & Payments
-- Chapa payment integration  
+- Chapa integration  
 - Automated 95/5 split  
-- Real-time transaction ledger  
+- Real-time ledger  
 
 ### 🔍 Audit & Transparency
 - Immutable logs  
-- Public donation timelines  
-- Automated compliance monitoring  
+- Public timelines  
+- Compliance monitoring  
 
 ---
 
@@ -88,8 +98,6 @@ EthioTrust solves these challenges through:
 
 ## 📐 Architecture Overview
 
-### 🔄 System Flow
-
 ```
 
 Client → Nginx → Gunicorn → Django → PostgreSQL
@@ -98,17 +106,9 @@ Redis → Celery Workers
 
 ````
 
-### 🧩 Components
-
-- **Nginx** → Reverse proxy & static serving  
-- **Django** → Core logic  
-- **PostgreSQL** → Primary database  
-- **Redis** → Cache + task broker  
-- **Celery** → Background jobs (OCR, emails)  
-
 ---
 
-## 🚀 Local Setup
+## 🚀 Local Setup & Installation
 
 ### 📋 Prerequisites
 
@@ -118,7 +118,7 @@ Redis → Celery Workers
 
 ---
 
-### 🛠️ Installation Steps
+### 🛠️ Setup Steps
 
 #### 1. Clone Repository
 ```bash
@@ -154,69 +154,49 @@ docker-compose exec web python manage.py createsuperuser
 
 ---
 
-## 🌐 Access URLs
+## 🌐 Local Access
 
-| Service | URL                                                  |
-| ------- | ---------------------------------------------------- |
-| Swagger | [http://127.0.0.1/docs/](http://127.0.0.1/docs/)     |
-| Redoc   | [http://127.0.0.1/redoc/](http://127.0.0.1/redoc/)   |
-| Admin   | [http://127.0.0.1/admin/](http://127.0.0.1/admin/)   |
+* API → [http://127.0.0.1/api/v1/](http://127.0.0.1/api/v1/)
+* Swagger → [http://127.0.0.1/docs/](http://127.0.0.1/docs/)
+* Admin → [http://127.0.0.1/admin/](http://127.0.0.1/admin/)
 
 ---
 
-## 📖 API Documentation
-
-### 🔑 Authentication (JWT)
+## 📖 API Authentication (JWT)
 
 1. POST `/api/v1/identity/login/`
-2. Copy `access` token
-3. Click **Authorize** in Swagger
-4. Use:
+2. Copy access token
+3. Use in header:
 
 ```
-Bearer <your_token>
+Authorization: Bearer <your_token>
 ```
 
 ---
 
 ## 🧪 Testing
 
-### Run All Tests
-
 ```bash
 docker-compose exec web pytest
 ```
 
-### Run Specific App
-
-```bash
-docker-compose exec web pytest payments/
-```
-
-### 📊 Coverage
+### Coverage
 
 ```bash
 docker-compose exec web pytest --cov=.
-```
-
-### HTML Report
-
-```bash
-docker-compose exec web pytest --cov=. --cov-report=html
 ```
 
 ---
 
 ## 🚀 Deployment & CI/CD
 
-### 🔄 GitHub Actions Pipeline
+### GitHub Actions Pipeline
 
 * Run tests
 * Build Docker image
-* Push to Docker Hub
 * Deploy to server
 
-### 🖥️ Server Deployment
+### Server Deploy
 
 ```bash
 docker-compose pull
@@ -225,16 +205,11 @@ docker-compose up -d --force-recreate
 
 ---
 
-## 🔒 SSL & Security
+## 🔒 Security
 
+* HTTPS via Let's Encrypt
 * Nginx reverse proxy
-* HTTPS via Let's Encrypt (Certbot)
-
-### Renew SSL
-
-```bash
-docker-compose run --rm certbot renew
-```
+* MFA enforced
 
 ---
 
@@ -243,8 +218,6 @@ docker-compose run --rm certbot renew
 ```
 .
 ├── api_gateway/
-│   ├── settings/
-│   └── celery.py
 ├── identity/
 ├── campaigns/
 ├── payments/
@@ -255,18 +228,8 @@ docker-compose run --rm certbot renew
 ├── media/
 ├── docker-compose.yml
 ├── Dockerfile
-├── entrypoint.sh
 └── pytest.ini
 ```
-
----
-
-## 💡 Module Responsibilities
-
-* **identity/** → Auth, Fayda, roles
-* **campaigns/** → OCR & lifecycle
-* **payments/** → Financial logic
-* **audit/** → Compliance engine
 
 ---
 
@@ -289,11 +252,12 @@ Built for a more **transparent, accountable, and trustworthy Ethiopia** 🇪🇹
 
 ```
 
+---
 
-If you want next upgrade, I can:
-- Add **system design diagram (Mermaid / architecture image)**
-- Add **real production badges (coverage, CI status, Docker)**
-- Make it **top 1% GitHub README (startup level)**
+If you want next upgrade, I can make this:
+- 🔥 **Top GitHub trending README (with badges, stats, screenshots)**
+- 📊 Add **system architecture diagram (Mermaid)**
+- 🧠 Add **professional system design section (for interviews/startups)**
 
 Just tell me 👍
 ```
