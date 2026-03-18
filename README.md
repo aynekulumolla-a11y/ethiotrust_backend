@@ -122,7 +122,7 @@ Redis → Celery Workers
 
 #### 1. Clone Repository
 ```bash
-git clone https://github.com/Aynekulu-dev/ethiotrust-backend.git
+git clone https://github.com/Aynekulu-Dev/ethiotrust_backend.git
 cd ethiotrust-backend
 ````
 
@@ -156,7 +156,7 @@ docker-compose exec web python manage.py createsuperuser
 
 ## 🌐 Local Access
 
-* API → [http://127.0.0.1/api/v1/](http://127.0.0.1/api/v1/)
+
 * Swagger → [http://127.0.0.1/docs/](http://127.0.0.1/docs/)
 * Admin → [http://127.0.0.1/admin/](http://127.0.0.1/admin/)
 
@@ -242,7 +242,7 @@ MIT License
 ## 👨‍💻 Author
 
 **Aynekulu-dev**
-[https://github.com/Aynekulu-dev/ethiotrust-backend](https://github.com/Aynekulu-dev/ethiotrust-backend)
+[https://github.com/Aynekulu-Dev/ethiotrust_backend](https://github.com/Aynekulu-Dev/ethiotrust_backend)
 
 ---
 
