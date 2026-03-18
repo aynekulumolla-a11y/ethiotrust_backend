@@ -158,7 +158,6 @@ docker-compose exec web python manage.py createsuperuser
 
 | Service | URL                                                  |
 | ------- | ---------------------------------------------------- |
-| API     | [http://127.0.0.1/api/v1/](http://127.0.0.1/api/v1/) |
 | Swagger | [http://127.0.0.1/docs/](http://127.0.0.1/docs/)     |
 | Redoc   | [http://127.0.0.1/redoc/](http://127.0.0.1/redoc/)   |
 | Admin   | [http://127.0.0.1/admin/](http://127.0.0.1/admin/)   |
