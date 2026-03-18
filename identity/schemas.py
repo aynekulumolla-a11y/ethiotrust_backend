@@ -1,52 +1,70 @@
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiExample
-from .serializers import UserSerializer, FaydaVerificationSerializer, UserBlacklistSerializer
+from .serializers import ( UserPermissionSerializer, UserSerializer, FaydaVerificationSerializer, 
+                          UserBlacklistSerializer, VerifyEmailSerializer, ResendOTPSerializer,
+                          SocialAuthSerializer, LoginSerializer, VerifyMFASerializer,
+                          ForgotPasswordSerializer,ResetPasswordSerializer,
+                          ChangePasswordSerializer,ToggleMFASerializer,
+                          ConfirmMFASetupSerializer, LogoutSerializer)
 
 # --- 1. Registration & Verification Schemas ---
 
 REGISTER_SCHEMA = extend_schema(
     summary="User Registration (L1)",
-    description=(
-        "Initiates the registration process. The system creates a 'Pending' account "
-        "and dispatches a 6-digit verification code to the user's email address. "
-        "No authentication tokens are issued at this stage."
-    ),
-    request=UserSerializer, 
+    description="Initiates the registration process and sends an OTP.",
+    request=UserSerializer,
+    examples=[
+        OpenApiExample(
+            'Valid Registration Request',
+            value={
+                "full_name": "John Doe",
+                "email": "john@example.com",
+                "password": "StrongPassword123!",
+                "password_confirm": "StrongPassword123!",
+                "phone_number": "+251911223344"
+            },
+            request_only=True, 
+        ),
+    ],
     responses={
-        201: {
+        201: { 
             "type": "object",
             "properties": {
                 "status": {"type": "string", "example": "pending_verification"},
-                "message": {"type": "string", "example": "Please enter the 6-digit code sent to your email."},
+                "message": {"type": "string", "example": "Please enter the code..."},
                 "user": {
                     "type": "object",
                     "properties": {
-                        "user_id": {"type": "string", "format": "uuid"},
+                        "user_id": {"type": "string"},
                         "email": {"type": "string"},
                         "phone_number": {"type": "string"}
                     }
                 },
-                "next_step": {"type": "string", "example": "/api/v1/auth/verify-email/"}
+                "next_step": {"type": "string", "example": "/api/v1/identity/auth/verify-email/"}
             }
         },
-        400: { "description": "Validation Error - Invalid data provided." }
+        400: {"description": "Validation Error"}
     },
     tags=['Authentication']
 )
 
+
+
+
 VERIFY_EMAIL_SCHEMA = extend_schema(
     summary="Email OTP Verification",
-    description=(
-        "Validates the 6-digit OTP sent via email. Upon successful verification, "
-        "the account is activated and JWT authentication tokens are issued."
-    ),
-    request={
-        "type": "object",
-        "properties": {
-            "email": {"type": "string", "format": "email", "example": "user@example.com"},
-            "otp": {"type": "string", "maxLength": 6, "example": "123456"}
-        },
-        "required": ["email", "otp"]
-    },
+    description="Validates the 6-digit OTP sent via email.",
+    request=VerifyEmailSerializer,
+   
+    examples=[
+        OpenApiExample(
+            'Valid Verification',
+            value={
+                "email": "user@example.com",
+                "otp": "123456"
+            },
+            request_only=True,
+        ),
+    ],
     responses={
         200: {
             "type": "object",
@@ -61,62 +79,40 @@ VERIFY_EMAIL_SCHEMA = extend_schema(
                     }
                 }
             }
-        },
-        400: {"description": "Invalid or expired verification code."},
-        403: {"description": "Account is banned and cannot be activated."}
+        }
     },
     tags=['Authentication']
 )
 RESEND_OTP_SCHEMA = extend_schema(
     summary="Resend Email OTP",
-    description=(
-        "Allows users to request a new 6-digit verification code if the previous one "
-        "was not received or has expired. Requires a valid, registered email address."
-    ),
-    request={
-        "application/json": {
+    description="Allows users to request a new 6-digit verification code.",
+    request=ResendOTPSerializer, 
+    responses={
+        200: {
             "type": "object",
             "properties": {
-                "email": {"type": "string", "format": "email", "example": "user@example.com"}
-            },
-            "required": ["email"]
+                "status": {"type": "string", "example": "success"},
+                "message": {"type": "string", "example": "New code sent."}
+            }
         }
-    },
-    responses={
-        200: OpenApiExample(
-            "Success Response",
-            value={"status": "success", "message": "A new verification code has been sent to your email."}
-        ),
-        400: OpenApiExample(
-            "Error Response",
-            value={"error": "Email field is required or account is already active."}
-        ),
-        404: OpenApiExample(
-            "Not Found",
-            value={"error": "User with this email not found."}
-        ),
-        403: OpenApiExample(
-            "Banned",
-            value={"error": "Cannot send OTP to a banned account."}
-        )
     },
     tags=["Authentication"]
 )
 
 SOCIAL_AUTH_SCHEMA = extend_schema(
     summary="Social Media Authentication",
-    description=(
-        "Handles OAuth2 authentication via third-party providers (Google or Facebook). "
-        "Expects a provider identifier and a valid ID Token from the provider's SDK."
-    ),
-    request={
-        "type": "object",
-        "properties": {
-            "provider": {"type": "string", "enum": ["google", "facebook"]},
-            "token": {"type": "string", "description": "ID Token obtained from the Google/Facebook SDK."}
-        },
-        "required": ["provider", "token"]
-    },
+    description="Handles OAuth2 authentication via Google or Facebook.",
+    request=SocialAuthSerializer, 
+    examples=[
+        OpenApiExample(
+            'Google Login Example',
+            value={
+                "provider": "google",
+                "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6..." 
+            },
+            request_only=True,
+        ),
+    ],
     responses={
         200: {
             "type": "object", 
@@ -140,61 +136,26 @@ SOCIAL_AUTH_SCHEMA = extend_schema(
 
 # --- 2. Login & MFA Schemas ---
 
+
+
 LOGIN_SCHEMA = extend_schema(
     summary="User Login",
-    description=(
-        "Authenticates users via Email and Password. If MFA is enabled, the response "
-        "will include `mfa_required: true` and a `mfa_type`, necessitating a follow-up "
-        "call to the verify-mfa endpoint."
-    ),
-    request={
-        "type": "object",
-        "properties": {
-            "email": {"type": "string", "format": "email"},
-            "password": {"type": "string"}
-        },
-        "required": ["email", "password"]
-    },
+    description="Authenticates users via Email and Password.",
+    request=LoginSerializer, 
     responses={
         200: {
             "type": "object",
-            "description": "Dual-response: Either issues full JWT tokens or requests MFA verification.",
-            "examples": {
-                "Direct Login": {
-                    "value": {
-                        "user": {"full_name": "John Doe"},
-                        "tokens": {"refresh": "...", "access": "..."}
-                    }
-                },
-                "MFA Required": {
-                    "value": {
-                        "mfa_required": True, 
-                        "mfa_type": "EMAIL", 
-                        "message": "Please enter your two-factor authentication code."
-                    }
-                }
-            }
-        },
-        401: {"description": "Invalid credentials."},
-        403: {"description": "Account is banned or restricted."}
+            "description": "Dual-response: issues tokens or requests MFA.",
+            # Response examples 
+        }
     },
     tags=['Authentication']
 )
 
 VERIFY_MFA_SCHEMA = extend_schema(
     summary="MFA OTP Verification",
-    description=(
-        "Validates the second-factor authentication code (OTP) for users with MFA enabled. "
-        "Upon successful validation, final JWT access and refresh tokens are issued."
-    ),
-    request={
-        "type": "object",
-        "properties": {
-            "email": {"type": "string", "format": "email", "example": "user@example.com"},
-            "code": {"type": "string", "maxLength": 6, "example": "123456"}
-        },
-        "required": ["email", "code"]
-    },
+    description="Validates the second-factor authentication code (OTP).",
+    request=VerifyMFASerializer, 
     responses={
         200: {
             "type": "object",
@@ -202,9 +163,7 @@ VERIFY_MFA_SCHEMA = extend_schema(
                 "user": {"type": "object"},
                 "tokens": {"type": "object"}
             }
-        },
-        400: {"description": "Invalid or expired MFA code."},
-        403: {"description": "Access denied due to account restrictions."}
+        }
     },
     tags=['Authentication']
 )
@@ -220,54 +179,81 @@ MANAGE_PROFILE_SCHEMA = extend_schema(
 
 UPGRADE_FAYDA_SCHEMA = extend_schema(
     summary="Fayda Identity Verification (L2 Upgrade)",
-    description="Authenticates the user's identity using the National Fayda ID system to increase trust level.",
+    description="Authenticates the user's identity using the National Fayda ID system.",
     request=FaydaVerificationSerializer,
+    examples=[
+        OpenApiExample(
+            'Fayda ID Example',
+            value={
+                "fayda_id": "FIN-123456789-0"
+            },
+            request_only=True,
+        ),
+    ],
     responses={200: {
         "type": "object", 
         "properties": {
             "status": {"type": "string", "example": "success"}, 
             "trust_level": {"type": "string", "example": "LEVEL_2"},
-            "message": {"type": "string"}
         }
     }},
     tags=['Identity & Profile']
 )
-
 # --- 4. Security & Password ---
 FORGOT_PASSWORD_SCHEMA = extend_schema(
     summary="Password Recovery Initiation",
     description="Sends a password reset OTP to the user's registered email address.",
+    request=ForgotPasswordSerializer, # አዲሱ Serializer
+    responses={200: {"description": "OTP sent successfully."}},
     tags=['Security & Password']
 )
 
 RESET_PASSWORD_SCHEMA = extend_schema(
     summary="Reset Password with OTP",
     description="Resets the user's password using the recovery OTP received via email.",
+    request=ResetPasswordSerializer, # አዲሱ Serializer
+    responses={200: {"description": "Password reset successful."}},
     tags=['Security & Password']
 )
 
 CHANGE_PASSWORD_SCHEMA = extend_schema(
     summary="Change Account Password",
-    description="Updates the password for an authenticated user after verifying the old password.",
+    description="Updates the password for an authenticated user.",
+    request=ChangePasswordSerializer, # አዲሱ Serializer
+    responses={200: {"description": "Password updated successfully."}},
     tags=['Security & Password']
 )
 
-# --- 5. MFA Management & Logout ---
 TOGGLE_MFA_SCHEMA = extend_schema(
     summary="Enable/Disable Multi-Factor Authentication",
-    description="Allows users to toggle MFA on or off and switch between EMAIL and TOTP methods.",
+    description="Allows users to toggle MFA on/off or switch methods.",
+    request=ToggleMFASerializer,
+    responses={
+        200: {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "example": "pending/success"},
+                "otp_uri": {"type": "string", "description": "QR Code URI for TOTP apps"},
+                "mfa_secret": {"type": "string"}
+            }
+        }
+    },
     tags=['Security & MFA']
 )
 
 CONFIRM_MFA_SETUP_SCHEMA = extend_schema(
     summary="Confirm MFA Setup",
-    description="Validates and finalizes the MFA configuration (especially for TOTP/App-based MFA).",
+    description="Finalizes the MFA configuration after verifying the setup code.",
+    request=ConfirmMFASetupSerializer,
+    responses={200: {"description": "MFA activated successfully"}},
     tags=['Security & MFA']
 )
 
 LOGOUT_SCHEMA = extend_schema(
     summary="User Logout",
-    description="Invalidates the current session by blacklisting the provided Refresh Token.",
+    description="Invalidates the current session by blacklisting the Refresh Token.",
+    request=LogoutSerializer,
+    responses={205: {"description": "Successfully logged out"}},
     tags=['Authentication']
 )
 
@@ -313,12 +299,14 @@ NGO_STAFF_VIEWSET_SCHEMAS = {
 GRANT_ACCESS_SCHEMA = extend_schema(
     summary="Grant Operational Permissions",
     description="Assigns specific privileges like campaign approval or financial reporting to a staff member.",
+    request=UserPermissionSerializer,
     tags=['NGO Admin - Governance']
 )
 
 BLACKLIST_USER_SCHEMA = extend_schema(
     summary="Local User Blacklisting",
     description="Restricts a specific user from interacting with the organization's local services.",
+    request=UserBlacklistSerializer,
     tags=['NGO Admin - Reputation']
 )
 

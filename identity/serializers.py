@@ -214,6 +214,59 @@ class UserSerializer(serializers.ModelSerializer):
         validated_data.pop('password_confirm', None)
         
         return IdentityVerificationService.register_local_user(validated_data)
+    
+class VerifyEmailSerializer(serializers.Serializer):
+   email = serializers.EmailField(help_text="user@example.com")
+   otp = serializers.CharField(max_length=6, help_text="123456")
+
+class ResendOTPSerializer(serializers.Serializer):
+    email = serializers.EmailField(help_text="user@example.com")
+
+class SocialAuthSerializer(serializers.Serializer):
+    PROVIDER_CHOICES = (
+        ('google', 'Google'),
+        ('facebook', 'Facebook'),
+    )
+    provider = serializers.ChoiceField(choices=PROVIDER_CHOICES, help_text="google or facebook")
+    token = serializers.CharField(help_text="ID Token from Google/Facebook SDK")
+
+class LoginSerializer(serializers.Serializer):
+    email = serializers.EmailField(help_text="user@example.com")
+    password = serializers.CharField(style={'input_type': 'password'}, help_text="Your secret password")
+
+class VerifyMFASerializer(serializers.Serializer):
+    email = serializers.EmailField(help_text="user@example.com")
+    code = serializers.CharField(max_length=6, help_text="6-digit MFA code")
+
+
+
+class ForgotPasswordSerializer(serializers.Serializer):
+    email = serializers.EmailField(help_text="Registered email address")
+
+class ResetPasswordSerializer(serializers.Serializer):
+    email = serializers.EmailField(help_text="Registered email address")
+    otp = serializers.CharField(max_length=6, help_text="6-digit recovery code")
+    new_password = serializers.CharField(style={'input_type': 'password'}, min_length=8)
+
+class ChangePasswordSerializer(serializers.Serializer):
+    old_password = serializers.CharField(style={'input_type': 'password'})
+    new_password = serializers.CharField(style={'input_type': 'password'}, min_length=8)
+
+class ToggleMFASerializer(serializers.Serializer):
+    MFA_TYPES = (('EMAIL', 'Email'), ('TOTP', 'App-based (TOTP)'))
+    
+    enable = serializers.BooleanField(default=True, help_text="True to enable, False to disable")
+    mfa_type = serializers.ChoiceField(choices=MFA_TYPES, default='EMAIL')
+    verification_code = serializers.CharField(
+        required=False, 
+        help_text="Required when disabling or switching MFA methods"
+    )
+
+class ConfirmMFASetupSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=6, help_text="The 6-digit code from your Email or Authenticator App")
+
+class LogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField(help_text="The refresh token to be blacklisted")
 class FaydaVerificationSerializer(serializers.Serializer):
     """
     Serializer for UC-01: Fayda Identity Linkage.
@@ -221,7 +274,7 @@ class FaydaVerificationSerializer(serializers.Serializer):
     fayda_id = serializers.CharField(
         required=True, 
         validators=[validate_fayda_id_format],
-        help_text="የፋይዳ መታወቂያ ቁጥርዎን (FIN) ያስገቡ።"
+        help_text="Enter your fayda ID number (FIN)"
     )
     
 class NGOStaffSerializer(serializers.ModelSerializer):

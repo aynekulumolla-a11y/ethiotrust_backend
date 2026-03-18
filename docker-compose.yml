@@ -6,7 +6,6 @@ services:
     image: redis:alpine
     container_name: ethiotrust_redis
     restart: always
-    # Production ላይ ፖርት ኤክስፖዝ ማድረግ አያስፈልግም፣ በውስጥ ኔትወርክ ብቻ ይገናኛሉ
     networks:
       - ethiotrust_net
 
@@ -14,7 +13,7 @@ services:
   celery:
     image: aynekulu/ethiotrust-backend:latest
     container_name: ethiotrust_celery
-    # -A api_gateway የሚለው ፎልደሩን ይፈልጋል፣ celery.py እዚያ ውስጥ ስላለ ያገኘዋል
+   
     command: celery -A api_gateway worker --loglevel=info
     env_file: .env
     volumes:
@@ -37,7 +36,6 @@ services:
     env_file: .env
     volumes:
       - postgres_data:/var/lib/postgresql/data/
-    # 5433 የውጭ መግቢያ ነው፣ ኮንቴይነሩ ግን በ 5432 ነው የሚሰራው
     ports:
       - "5433:5432"
     networks:
@@ -45,6 +43,9 @@ services:
 
   # 4. Django Web App (Gunicorn)
   web:
+    build: 
+      context: .
+      dockerfile: Dockerfile
     image: aynekulu/ethiotrust-backend:latest
     container_name: ethiotrust_web_container
     restart: always
@@ -65,9 +66,8 @@ services:
     restart: always
     ports:
       - "80:80"
-      - "443:443" # ለወደፊቱ SSL (HTTPS) ሲጨመር ያገለግላል
+      - "443:443" 
     volumes:
-      # የራሳችንን default.conf ወደ ኮንቴይነሩ እንጭናለን
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
       - static_data:/app/staticfiles
       - media_data:/app/media

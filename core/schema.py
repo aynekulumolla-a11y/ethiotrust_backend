@@ -1,9 +1,9 @@
-from drf_spectacular.utils import extend_schema, OpenApiResponse, OpenApiExample  # <-- OpenApiExample ጨምር
+from drf_spectacular.utils import extend_schema, OpenApiResponse, OpenApiExample  
 from drf_spectacular.types import OpenApiTypes
 
 dashboard_summary_schema = extend_schema(
-    summary="ማዕከላዊ የዳሽቦርድ መረጃ (Unified Dashboard)",
-    description="እንደ ተጠቃሚው ስልጣን (Role) የተለያየ መረጃ ይመልሳል",
+   summary="Unified Dashboard Overview",
+   description="Retrieves centralized dashboard metrics and analytics tailored to the user's specific role and authorization level.",
     responses={
         200: OpenApiResponse(
             description="የተሳካ ጥሪ",
@@ -23,7 +23,7 @@ dashboard_summary_schema = extend_schema(
                 "campaign_deep_dive": {"live_campaigns": 12},
                 "user_role": "SUPER_ADMIN"
             },
-            response_only=True,  # ይህ ለሪስፖንስ ብቻ መሆኑን ይገልጻል
+            response_only=True,  
         )
     ],
     tags=["Dashboard"]

@@ -40,7 +40,7 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          # እዚህ ጋር "nginx/" ፎልደርን ጨምረናል
+          
           source: "docker-compose.yml,nginx/" 
           target: "~/ethiotrust_backend/"
 
@@ -51,22 +51,10 @@ jobs:
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            # Navigate to the deployment directory
             mkdir -p ~/ethiotrust_backend
             cd ~/ethiotrust_backend
-            
-            # Pull the latest image (Django)
-            docker compose pull
-            
-            # Restart all services including the new Nginx container
-            # --force-recreate ensures changes in docker-compose are applied
+            docker compose pull web celery
             docker compose up -d --force-recreate
-            
-            # Synchronize database schema state
             docker compose exec -T web python manage.py migrate --noinput
-            
-            # Aggregate static assets for API documentation and Admin interface
             docker compose exec -T web python manage.py collectstatic --noinput
-            
-            # Maintenance: Optimize server storage by removing dangling Docker artifacts
             docker image prune -f

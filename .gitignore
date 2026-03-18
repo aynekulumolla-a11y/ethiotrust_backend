@@ -14,3 +14,4 @@ db.sqlite3
 media/
 staticfiles/
 *.log
+docker-compose.override.yml
