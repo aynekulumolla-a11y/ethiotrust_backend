@@ -23,8 +23,14 @@ DEBUG = env('DEBUG')
 
 # List of allowed hosts
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['127.0.0.1', 'localhost'])
-# Application definition
 
+CSRF_TRUSTED_ORIGINS = [
+    "https://ethiotrust-api.duckdns.org",
+]
+
+
+CSRF_COOKIE_SECURE = True
+SESSION_COOKIE_SECURE = True
 # Application definition
 INSTALLED_APPS = [
     # Admin Interface Enhancement
