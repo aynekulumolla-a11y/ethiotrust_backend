@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y \
     pkg-config \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+RUN useradd -m ethiotrustuser
 # 5. Install Python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
@@ -32,9 +33,14 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 # 6. Copy project files
 COPY . .
+RUN mkdir -p /app/staticfiles && \
+    touch /app/error.log && \
+    chown -R ethiotrustuser:ethiotrustuser /app && \
+    chmod -R 775 /app/staticfiles /app/error.log
 
 # 7. Make the entrypoint script executable
 RUN chmod +x /app/entrypoint.sh
+USER ethiotrustuser
 
 # 8. Use the entrypoint script to prepare the environment
 ENTRYPOINT ["/app/entrypoint.sh"]
