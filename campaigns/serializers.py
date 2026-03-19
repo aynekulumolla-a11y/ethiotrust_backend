@@ -6,6 +6,7 @@ from .models import (
     Campaign, ProofOfDelivery, PodReport
     
 )
+from drf_spectacular.utils import extend_schema_field
 from core import constants as C
 from .validators import (
     validate_file_security, validate_campaign_goal, 
@@ -50,6 +51,7 @@ class DocumentEvidenceSerializer(serializers.ModelSerializer):
     """
     file = serializers.FileField(validators=[validate_file_security])
     ocr_details = serializers.SerializerMethodField()
+    
 
     class Meta:
         model = DocumentEvidence
@@ -59,6 +61,7 @@ class DocumentEvidenceSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['file_hash', 'file_type', 'uploaded_at', 'ocr_details']
 
+    @extend_schema_field(serializers.JSONField)
     def get_ocr_details(self, obj):
         """
         Retrieves consolidated OCR data (Confidence Score, Fraud Flags) 
