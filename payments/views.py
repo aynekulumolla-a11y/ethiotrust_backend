@@ -8,14 +8,15 @@ from rest_framework import status, permissions
 from .serializers import DonationInitiateSerializer
 from .services import PaymentService
 from .models import Donation
-from .schema import donation_initiate_schema, chapa_webhook_schema
+from .schema import WebhookResponseSerializer, donation_initiate_schema, chapa_webhook_schema
 
 from .tasks import async_process_webhook
-@donation_initiate_schema
+
 class DonationInitiateView(APIView):
    
     permission_classes = [permissions.AllowAny] 
-
+     
+    @donation_initiate_schema
     def post(self, request):
         serializer = DonationInitiateSerializer(data=request.data, context={'request': request})
         
@@ -64,10 +65,12 @@ class DonationInitiateView(APIView):
         
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-@chapa_webhook_schema
+
 class ChapaWebhookView(APIView):
     permission_classes = [permissions.AllowAny]
+    serializer_class = WebhookResponseSerializer
 
+    @chapa_webhook_schema
     def post(self, request):
         
         try:

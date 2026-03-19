@@ -29,7 +29,6 @@
 
 It is a **digital trust infrastructure** engineered to ensure that every cent donated reaches its intended recipient through rigorous verification and automated oversight.
 
----
 
 ## ⚠️ The Problem
 
@@ -44,7 +43,6 @@ The Ethiopian philanthropic landscape faces three major challenges:
 3. **Manual Vetting Inefficiency**  
    Slow, error-prone verification systems.
 
----
 
 ## ✅ The Solution
 
@@ -106,8 +104,6 @@ Redis → Celery Workers
 
 ````
 
----
-
 ## 🚀 Local Setup & Installation
 
 ### 📋 Prerequisites
@@ -131,12 +127,11 @@ cd ethiotrust-backend
 ```env
 DEBUG=True
 SECRET_KEY=your_secret_key
-
 DB_NAME=ethiotrust_db
 DB_USER=postgres
 DB_PASSWORD=your_password
-
 CHAPA_SECRET_KEY=your_chapa_key
+FAYDA_API_KEY=your_fayda_key
 ```
 
 #### 3. Run Services
@@ -157,8 +152,8 @@ docker-compose exec web python manage.py createsuperuser
 ## 🌐 Local Access
 
 
-* Swagger → [http://127.0.0.1/docs/](http://127.0.0.1/docs/)
-* Admin → [http://127.0.0.1/admin/](http://127.0.0.1/admin/)
+* Swagger → [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
+* Admin → [http://127.0.0.1:8000/admin/](http://127.0.0.1:8000/admin/)
 
 ---
 
@@ -217,18 +212,18 @@ docker-compose up -d --force-recreate
 
 ```
 .
-├── api_gateway/
-├── identity/
-├── campaigns/
-├── payments/
-├── audit/
-├── core/
-├── nginx/
-├── static/
-├── media/
-├── docker-compose.yml
-├── Dockerfile
-└── pytest.ini
+├── api_gateway/          # Project Root (Settings, URLs, Celery)
+├── identity/             # Fayda ID, Auth, MFA, & User Roles
+├── campaigns/            # NGO Campaigns, OCR Vetting, & Lifecycle
+├── payments/             # Chapa Integration & 95/5 Split Logic
+├── audit/                # Transparency Logs & Public Timelines
+├── core/                 # Shared Middleware, Dashboard, & Utils
+├── nginx/                # Nginx Configuration (SSL/Proxy)
+├── static/               # Collected Static Files (Jazzmin, Admin)
+├── media/                # Uploaded Campaign Documents (Vetting)
+├── docker-compose.yml    # Orchestration for Web, DB, Redis, Celery
+├── Dockerfile            # Multi-stage Production Build
+└── entrypoint.sh         # Database Wait & Migration Script
 ```
 
 ---
@@ -252,7 +247,6 @@ Built for a more **transparent, accountable, and trustworthy Ethiopia** 🇪🇹
 
 ```
 
----
 
 If you want next upgrade, I can make this:
 - 🔥 **Top GitHub trending README (with badges, stats, screenshots)**
