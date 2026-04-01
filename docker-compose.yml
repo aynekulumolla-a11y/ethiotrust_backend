@@ -43,9 +43,6 @@ services:
 
   # 4. Django Web App (Gunicorn)
   web:
-    build: 
-      context: .
-      dockerfile: Dockerfile
     image: aynekulu/ethiotrust-backend:latest
     container_name: ethiotrust_web_container
     restart: always
