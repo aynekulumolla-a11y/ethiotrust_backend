@@ -231,8 +231,20 @@ docker-compose up -d --force-recreate
 ## 📜 License
 
 MIT License
+---
+
+## 🛠️ Technical Assignment Mapping (For Zorvyn Assessment)
+
+This project, while designed for philanthropic transparency, serves as a comprehensive demonstration of the requirements for the **Backend Developer Intern** role:
+
+* **User & Role Management:** Implements RBAC through `identity` module (Individual/Viewer, NGO Admin/Analyst, Super Admin).
+* **Financial Records:** Transactions are handled in the `payments` module with fields for amount, type, and category, including a custom **95/5 split logic**.
+* **Dashboard Summary:** The `core/dashboard_service.py` provides real-time aggregated financial metrics (Total Raised, Net Balance, Trends).
+* **Access Control:** Enforced via Django permissions and custom middleware to ensure data isolation.
+* **Reliability:** Includes centralized error handling, custom exceptions, and comprehensive `pytest` coverage.
 
 ---
+
 
 ## 👨‍💻 Author
 
